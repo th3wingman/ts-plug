@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
@@ -48,10 +49,12 @@ func (f *forwarder) relayUDP(local net.Conn, host string, port uint16) {
 	ip, ok := f.resolve(rctx, host)
 	cancel()
 	if !ok {
+		f.m.udpFailed.Add(1)
 		slog.Warn("udp: no tailnet IP for host", "tailnet", f.name, "host", host)
 		return
 	}
 	if f.reg.isSynthetic(net.ParseIP(ip)) {
+		f.m.udpFailed.Add(1)
 		slog.Error("udp: resolved to synthetic IP; refusing to loop", "tailnet", f.name, "host", host, "ip", ip)
 		return
 	}
@@ -59,21 +62,26 @@ func (f *forwarder) relayUDP(local net.Conn, host string, port uint16) {
 	target := net.JoinHostPort(ip, strconv.Itoa(int(port)))
 	remote, err := f.dial(context.Background(), "udp", target)
 	if err != nil {
+		f.m.udpFailed.Add(1)
 		slog.Warn("udp: tailnet dial failed", "tailnet", f.name, "host", host, "target", target, "err", err)
 		return
 	}
 	defer remote.Close()
+	f.m.udpFlows.Add(1)
+	f.m.udpActive.Add(1)
+	defer f.m.udpActive.Add(-1)
 
 	slog.Info("proxying udp", "tailnet", f.name, "host", host, "via", target)
 	done := make(chan struct{}, 2)
-	go udpCopy(remote, local, done)
-	go udpCopy(local, remote, done)
+	go udpCopy(remote, local, &f.m.udpOut, done)
+	go udpCopy(local, remote, &f.m.udpIn, done)
 	<-done // first side to go idle/error tears down both via the defers
 }
 
 // udpCopy forwards datagrams from src to dst, resetting an idle deadline on
-// each one. A read timeout (idle) or any error ends the copy.
-func udpCopy(dst, src net.Conn, done chan<- struct{}) {
+// each one and adding its size to sent. A read timeout (idle) or any error
+// ends the copy.
+func udpCopy(dst, src net.Conn, sent *atomic.Int64, done chan<- struct{}) {
 	buf := make([]byte, 64*1024)
 	for {
 		src.SetReadDeadline(time.Now().Add(udpIdle))
@@ -82,6 +90,7 @@ func udpCopy(dst, src net.Conn, done chan<- struct{}) {
 			if _, werr := dst.Write(buf[:n]); werr != nil {
 				break
 			}
+			sent.Add(int64(n))
 		}
 		if err != nil {
 			break

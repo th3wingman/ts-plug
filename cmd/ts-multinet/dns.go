@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/miekg/dns"
@@ -30,6 +31,11 @@ type registry struct {
 	byIP      map[string]string      // synthetic IP string -> real fqdn
 	cidrs     []*net.IPNet           // all synthetic ranges, for loop guard
 	resolvers map[string]resolveFunc // tailnet -> peer-list resolver (existence check)
+
+	// /metrics counters (metrics.go): per tailnet — kept across remove() —
+	// and the responder's upstream totals, which belong to no tailnet.
+	metrics                         map[string]*tailnetMetrics
+	dnsForwarded, dnsUpstreamFailed atomic.Int64
 }
 
 type tnEntry struct {
@@ -48,6 +54,7 @@ func newRegistry(tailnets []TailnetConf) (*registry, error) {
 		byName:    make(map[string]net.IP),
 		byIP:      make(map[string]string),
 		resolvers: make(map[string]resolveFunc),
+		metrics:   make(map[string]*tailnetMetrics),
 	}
 	for _, tc := range tailnets {
 		if err := r.add(tc); err != nil {
@@ -368,6 +375,7 @@ func (d *dnsServer) ServeDNS(w dns.ResponseWriter, req *dns.Msg) {
 		defer cancel()
 		if !d.reg.exists(ctx, tailnet, realFQDN) {
 			if auth {
+				d.reg.metricsFor(tailnet).dnsNXDomain.Add(1)
 				m := new(dns.Msg)
 				m.SetReply(req)
 				m.Authoritative = true
@@ -376,6 +384,7 @@ func (d *dnsServer) ServeDNS(w dns.ResponseWriter, req *dns.Msg) {
 				return
 			}
 		} else {
+			d.reg.metricsFor(tailnet).dnsAnswered.Add(1)
 			m := new(dns.Msg)
 			m.SetReply(req)
 			m.Authoritative = true
@@ -394,8 +403,10 @@ func (d *dnsServer) ServeDNS(w dns.ResponseWriter, req *dns.Msg) {
 		}
 	}
 
+	d.reg.dnsForwarded.Add(1)
 	resp, _, err := d.client.Exchange(req, d.upstream)
 	if err != nil || resp == nil {
+		d.reg.dnsUpstreamFailed.Add(1)
 		dns.HandleFailed(w, req)
 		return
 	}

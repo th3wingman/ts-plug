@@ -57,6 +57,7 @@ export const state = {
   services: [], // GET /services (advertised VIP services; never probed)
   applied: null, // GET /applied (config drift → "reload needed")
   config: null, // GET /config
+  metrics: null, // GET /metrics (painted in place — see runtimeStats)
   msgs: {}, // tailnet -> {kind, text, link?, transient?}
   pageMsg: null, // {kind, text} config-page / add-tailnet feedback
   peerErr: {}, // tailnet -> last select/forget error
@@ -116,18 +117,20 @@ const renderSig = () =>
 
 export async function refresh() {
   try {
-    const [status, peers, services, applied, config] = await Promise.all([
+    const [status, peers, services, applied, config, metrics] = await Promise.all([
       get("/status"),
       get("/peers"), // never ports= here — probing is on demand
       get("/services"),
       get("/applied"),
       get("/config"),
+      get("/metrics"),
     ]);
     state.status = status || [];
     state.peers = peers || [];
     state.services = services || [];
     state.applied = applied || null;
     state.config = config;
+    state.metrics = metrics || null;
     // transient messages (login flow) go stale once the tailnet is Running;
     // warnings and errors stay until the next action replaces them
     for (const s of state.status) {
@@ -140,6 +143,7 @@ export async function refresh() {
     $("#offline-banner").hidden = false; // keep last data on screen
   }
   paintApplied(); // topbar: applied vs. config-file drift
+  paintMetrics(); // counters move every poll: in place, never via renderSig
   const sig = renderSig();
   if (sig === lastSig) return; // nothing changed — leave the DOM alone
   // rerender reports whether it painted: a focused input suppresses it, and
@@ -841,6 +845,98 @@ export function statCard(label, value, sub, tone, title) {
     h("div", { class: "stat__value" }, value),
     sub ? h("div", { class: "stat__sub" }, sub) : null,
   );
+}
+
+// --- runtime metrics ---------------------------------------------------------
+// GET /metrics moves on every poll, so it stays out of renderSig — a view
+// repaint every 5s would tear down the table being read. A view places
+// runtimeStats() once; refresh() then refills only that grid.
+
+export const fmtBytes = (n = 0) => {
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let i = 0;
+  for (; n >= 1024 && i < units.length - 1; i++) n /= 1024;
+  return `${i ? n.toFixed(1) : n} ${units[i]}`;
+};
+
+// fmtAge renders seconds as its two largest units: 45s, 12m 5s, 3h 12m, 2d 3h.
+export const fmtAge = (secs) => {
+  const s = Math.max(0, Math.floor(secs || 0));
+  const units = [[86400, "d"], [3600, "h"], [60, "m"], [1, "s"]];
+  const i = units.findIndex(([n]) => s >= n);
+  if (i < 0) return "0s";
+  const [n, u] = units[i];
+  const next = units[i + 1];
+  return `${Math.floor(s / n)}${u}` + (next ? ` ${Math.floor((s % n) / next[0])}${next[1]}` : "");
+};
+
+const secsSince = (ts) => (Date.now() - Date.parse(ts)) / 1000;
+
+// trafficCards are the datapath counters of one tailnet, or of all summed.
+function trafficCards(t) {
+  const out = t.tcp_bytes_out + t.udp_bytes_out;
+  const inn = t.tcp_bytes_in + t.udp_bytes_in;
+  return [
+    statCard("connections", String(t.tcp_active + t.udp_active), `open now · ${t.tcp_conns} tcp, ${t.udp_flows} udp so far`),
+    statCard("traffic", fmtBytes(out + inn), `${fmtBytes(out)} out · ${fmtBytes(inn)} in`),
+    statCard("failed", String(t.tcp_failed + t.udp_failed), "refused — the peer could not be reached", null,
+      `${t.tcp_failed} tcp reset, ${t.udp_failed} udp dropped — the peer was offline, not resolvable, or the dial failed`),
+    statCard("pings", `${t.pongs} / ${t.pings}`, "answered / sent"),
+    statCard("dns", String(t.dns_answered), `answered · ${t.dns_nxdomain} nxdomain`),
+  ];
+}
+
+// runtimeCards: the daemon and the all-tailnet totals when name is empty,
+// else one tailnet's health, node facts and counters.
+function runtimeCards(name) {
+  const m = state.metrics;
+  if (!m) return [statCard("runtime", "…", "waiting for the daemon", "idle")];
+  if (!name) {
+    const d = m.daemon;
+    return [
+      statCard("uptime", fmtAge(d.uptime_seconds), `pid ${d.pid} · ${fmtBytes(d.heap_bytes)} heap`, null,
+        [d.build && `build ${d.build}`, d.go_version, d.tailscale_version && `tailscale ${d.tailscale_version}`,
+          `${d.goroutines} goroutines`, `${fmtBytes(d.sys_bytes)} from the OS`].filter(Boolean).join(" · ")),
+      ...trafficCards(m.totals),
+      statCard("dns upstream", String(d.dns_forwarded), `forwarded · ${d.dns_upstream_failed} failed`, null,
+        d.dns_upstream ? `non-tailnet names go to ${d.dns_upstream}` : ""),
+      statCard("hosts file", String(d.hosts_rewrites), "rewrites since start"),
+    ];
+  }
+  const t = m.tailnets.find((x) => x.name === name);
+  if (!t) return [statCard("runtime", "—", "counters appear once the tailnet is started", "idle")];
+  const hl = t.health;
+  const n = t.node;
+  const keyLeft = n?.key_expiry ? -secsSince(n.key_expiry) : null;
+  return [
+    !hl
+      ? statCard("health", "—", "the watchdog has not probed yet", "idle")
+      : hl.online
+        ? statCard("health", "online", `probed ${fmtAge(secsSince(hl.checked_at))} ago`, "ok")
+        : statCard("health", "offline", `for ${fmtAge(secsSince(hl.offline_since))} — ${hl.reason}`, "warn"),
+    statCard("uptime", fmtAge(t.uptime_seconds),
+      `${t.starts} start${t.starts === 1 ? "" : "s"}` + (t.watchdog_restarts ? ` · ${t.watchdog_restarts} by the watchdog` : ""),
+      t.watchdog_restarts ? "warn" : null, "starts since the daemon started; the watchdog restarts a node that stays dark"),
+    n ? statCard("relay", n.derp || "—", `home DERP · ${n.peers_direct}/${n.peers_active} active peers direct`) : null,
+    n
+      ? statCard("node key", keyLeft === null ? "no expiry" : keyLeft <= 0 ? "expired" : fmtAge(keyLeft),
+          keyLeft === null ? "key expiry is disabled" : "until this node must log in again",
+          keyLeft === null ? "idle" : keyLeft < 14 * 86400 ? "warn" : null)
+      : null,
+    n?.warnings?.length ? statCard("warnings", String(n.warnings.length), n.warnings[0], "warn", n.warnings.join("\n")) : null,
+    ...trafficCards(t),
+    statCard("addresses", `${t.ips_used} / ${t.ips_total}`, "synthetic IPs handed out",
+      t.ips_total && t.ips_used >= 0.9 * t.ips_total ? "warn" : null),
+  ].filter(Boolean);
+}
+
+export function runtimeStats(name = "") {
+  return h("div", { class: "stats", id: "runtime-stats", "data-tailnet": name }, ...runtimeCards(name));
+}
+
+function paintMetrics() {
+  const el = $("#runtime-stats");
+  if (el) el.replaceChildren(...runtimeCards(el.dataset.tailnet));
 }
 
 // blanket rules: "all hosts" is allow_all (every non-Mullvad peer, new ones

@@ -95,7 +95,7 @@ bound → same, and `dns_listen` can move the responder (resolved accepts
 The daemon serves a JSON API over a unix socket
 (`/run/ts-multinet/control.sock`) and, on the host, the same API + an embedded
 web UI on a localhost TCP listener (default `127.0.0.1:8123`, knob
-`ui_listen`). `status` / `peers` / `check` / `login` / `reload` /
+`ui_listen`). `status` / `metrics` / `peers` / `check` / `login` / `reload` /
 `select` / `forget` / `lock` / `unlock` / `allow-all` / `auto` / `domain` / `config` are thin clients that
 query the **running daemon** — they never spin up their own tsnet stacks
 (which would collide on state locks, `:53`, and authkeys). The mutating verbs

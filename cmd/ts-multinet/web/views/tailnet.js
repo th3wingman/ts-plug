@@ -38,6 +38,7 @@ import {
   enabledButton,
   pageHead,
   statCard,
+  runtimeStats,
   blanketBar,
   resetIdentity,
   peerCols,
@@ -205,7 +206,7 @@ export function renderTailnet(root, name, tab) {
 
   const s = state.status.find((x) => x.name === name) || null;
   const tc = confFor(name);
-  const activeTab = tab === "settings" || tab === "services" ? tab : "peers";
+  const activeTab = ["settings", "services", "runtime"].includes(tab) ? tab : "peers";
   root.replaceChildren();
 
   if (!s && !inConfig(name)) {
@@ -261,6 +262,7 @@ export function renderTailnet(root, name, tab) {
       ...[
         ["peers", "", "Peers", count(peers)],
         ["services", "/services", "Services", count(services)],
+        ["runtime", "/runtime", "Runtime", null],
         ["settings", "/settings", "Settings", null],
       ].map(([key, path, label, badge]) =>
         h(
@@ -281,6 +283,7 @@ export function renderTailnet(root, name, tab) {
   root.append(body);
   if (activeTab === "settings") renderSettings(body, name, s, tc);
   else if (activeTab === "services") renderServices(body, name, s, tc);
+  else if (activeTab === "runtime") body.append(runtimeStats(name)); // refresh() refills it in place
   else renderPeers(body, name, s, tc);
   return true;
 }

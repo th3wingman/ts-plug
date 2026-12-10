@@ -262,7 +262,9 @@ into their own group), so any tailnet is one click from any page; hash routes:
   peers up, selected, exposed (amber when some selections didn't make it into
   the hosts block), selected-but-offline, domain, suffix, node, the selection
   mode (all hosts / all services / auto rules / locked) and **Enable /
-  Disable**. Disabled tailnets are a compact list below. Click a card to drill
+  Disable**. A **Runtime** row follows: daemon uptime and memory, open
+  connections, traffic, failed connections, pings and DNS — every tailnet
+  summed. Disabled tailnets are a compact list below. Click a card to drill
   in.
 - **Tailnet detail** (`#/tailnet/<name>`) — a header with breadcrumb, state,
   node facts and **Log in / Restart / Enable-Disable**; health tiles (DNS,
@@ -280,7 +282,11 @@ into their own group), so any tailnet is one click from any page; hash routes:
   (`#/tailnet/<name>/services`): advertised VIP services with their VIP,
   advertised ports — each a one-click `tcp:`/`udp:` auto-select rule toggle
   ("all MySQL" is one click on `tcp:3306`), a name/display filter, selection
-  checkboxes, and **clear all** (ACL-gated; never probed). **Settings**
+  checkboxes, and **clear all** (ACL-gated; never probed). **Runtime**
+  (`#/tailnet/<name>/runtime`): the watchdog's verdict (and why, when it reads
+  offline), uptime and restarts, home DERP and direct/relayed peers, node-key
+  expiry, tsnet warnings, connections, traffic, DNS and synthetic addresses
+  used — see **Metrics** below. **Settings**
   (`#/tailnet/<name>/settings`): domain, hostname, allow-all, resource chips,
   auto-select rule chips (`tag:x` / `host:glob` / `svc:glob` / `tcp:port`, added and removed
   in place, with the add field autocompleting from the tailnet's live tags,
@@ -461,6 +467,7 @@ docker exec tsm ts-multinet status              # tailnets, states, assigned IPs
 docker exec tsm ts-multinet peers               # all hosts + probed services (Mullvad exits hidden)
 docker exec tsm ts-multinet peers rpi4          # name filter
 docker exec tsm ts-multinet services            # advertised VIP services per tailnet
+docker exec tsm ts-multinet metrics             # runtime info + traffic counters, daemon and per tailnet
 docker exec tsm -ports 22,5432,3000 ts-multinet peers db
 docker exec tsm ts-multinet check rpi4-sk-01.tail523555.ts.net:22
 docker exec tsm ts-multinet reload              # after editing selection config
@@ -506,6 +513,19 @@ result:    OPEN (60ms) — banner: SSH-2.0-OpenSSH_10.2p1 Ubuntu-2ubuntu3.2
 `check` tells you which step broke: `resolve FAILED` (not a peer), `UNREACHABLE`
 (refused/timeout, with the reason), or `OPEN` with the latency — so a slow path
 reads as `OPEN (7.2s)`, not a mystery hang.
+
+**Metrics.** `ts-multinet metrics` (`GET /metrics`, JSON; `--json` for the
+raw reply) reports the daemon — uptime, pid, build, Go and tailscale
+versions, memory, goroutines, hosts-file rewrites, DNS queries forwarded
+upstream — then each running tailnet: the watchdog's last verdict and the
+reason it reads offline, uptime, starts and watchdog-forced restarts, home
+DERP, node-key expiry, active/direct peers, tsnet health warnings, synthetic
+addresses used, and the datapath counters (TCP/UDP connections open, total
+and failed, bytes each way, pings sent and answered, DNS answered and
+NXDOMAIN). Counters run since the daemon started and survive a tailnet
+restart; the daemon block's traffic lines are every tailnet summed, including
+ones stopped since. The UI shows the same on the Overview and on each
+tailnet's **Runtime** tab.
 
 **Recovery.** tsnet normally reconnects on its own after a network outage, but
 a node can get stuck (backend not Running, the control-plane poll never

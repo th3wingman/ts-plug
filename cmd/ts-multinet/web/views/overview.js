@@ -12,6 +12,7 @@ import {
   enabledButton,
   pageHead,
   statCard,
+  runtimeStats,
   ALL_SERVICES_RULE,
 } from "./shared.js";
 import { stateTone } from "./nav.js";
@@ -151,6 +152,9 @@ export function renderOverview(root) {
   if (on.length) {
     root.append(h("div", { class: "cards" }, ...on.map(tailnetCard)));
   }
+
+  // the daemon and every tailnet summed; refresh() refills it in place
+  root.append(h("h2", { class: "section" }, "Runtime"), runtimeStats());
 
   if (off.length) {
     root.append(

@@ -16,6 +16,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // controlDo sends a JSON request with any method to the daemon's unix socket
@@ -157,6 +158,102 @@ func formatStatusDetails(sts []tailnetStatusJSON, cfg Config, svcs []tailnetServ
 		}
 	}
 	return b.String()
+}
+
+func runMetricsClient(c cliOpts) {
+	var m metricsJSON
+	if err := controlGet(c.sock, "/metrics", &m); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if c.json {
+		emitJSON(m)
+		return
+	}
+	fmt.Print(formatMetrics(m, time.Now()))
+}
+
+// formatMetrics is the human form of /metrics: the daemon block (its traffic
+// lines are every tailnet summed), then one block per running tailnet. now is
+// a parameter so the relative times are testable.
+func formatMetrics(m metricsJSON, now time.Time) string {
+	var b strings.Builder
+	d := m.Daemon
+	fmt.Fprintf(&b, "ts-multinet — up %s, pid %d", fmtAge(time.Duration(d.UptimeSeconds)*time.Second), d.PID)
+	if d.Build != "" {
+		fmt.Fprintf(&b, ", build %s", d.Build)
+	}
+	fmt.Fprintf(&b, ", %s", d.GoVersion)
+	if d.TailscaleVersion != "" {
+		fmt.Fprintf(&b, ", tailscale %s", d.TailscaleVersion)
+	}
+	fmt.Fprintf(&b, "\n  memory    %s heap / %s from the OS, %d goroutines\n", fmtBytes(int64(d.HeapBytes)), fmtBytes(int64(d.SysBytes)), d.Goroutines)
+	fmt.Fprintf(&b, "  hosts     %d hosts-file rewrite%s\n", d.HostsRewrites, plural(int(d.HostsRewrites)))
+	fmt.Fprintf(&b, "  upstream  %d dns queries forwarded to %s, %d failed\n", d.DNSForwarded, orDefault(d.DNSUpstream, "?"), d.DNSUpstreamFailed)
+	writeTraffic(&b, m.Totals)
+
+	for _, t := range m.Tailnets {
+		fmt.Fprintf(&b, "\n%s — %s", t.Name, orDefault(t.State, "?"))
+		if !t.StartedAt.IsZero() {
+			fmt.Fprintf(&b, ", up %s (%d start%s", fmtAge(time.Duration(t.UptimeSeconds)*time.Second), t.Starts, plural(int(t.Starts)))
+			if t.WatchdogRestarts > 0 {
+				fmt.Fprintf(&b, ", %d forced by the watchdog", t.WatchdogRestarts)
+			}
+			b.WriteString(")")
+		}
+		b.WriteString("\n")
+		if h := t.Health; h != nil && h.Online {
+			fmt.Fprintf(&b, "  health    online, checked %s ago\n", fmtAge(now.Sub(h.CheckedAt)))
+		} else if h != nil {
+			fmt.Fprintf(&b, "  health    OFFLINE for %s — %s\n", fmtAge(now.Sub(h.OfflineSince)), h.Reason)
+		}
+		if n := t.Node; n != nil {
+			key := "key does not expire"
+			if !n.KeyExpiry.IsZero() {
+				key = "key expires in " + fmtAge(n.KeyExpiry.Sub(now))
+				if !n.KeyExpiry.After(now) {
+					key = "key EXPIRED"
+				}
+			}
+			fmt.Fprintf(&b, "  node      derp %s, %s, %d active peer%s (%d direct)\n", orDefault(n.DERP, "?"), key, n.PeersActive, plural(n.PeersActive), n.PeersDirect)
+			for _, w := range n.Warnings {
+				fmt.Fprintf(&b, "  warning   %s\n", w)
+			}
+		}
+		writeTraffic(&b, t.trafficJSON)
+		fmt.Fprintf(&b, "  ips       %d / %d synthetic addresses used\n", t.IPsUsed, t.IPsTotal)
+	}
+	return b.String()
+}
+
+func writeTraffic(b *strings.Builder, t trafficJSON) {
+	fmt.Fprintf(b, "  tcp       %d active / %d total / %d failed, %s out / %s in\n", t.TCPActive, t.TCPConns, t.TCPFailed, fmtBytes(t.TCPBytesOut), fmtBytes(t.TCPBytesIn))
+	fmt.Fprintf(b, "  udp       %d active / %d total / %d failed, %s out / %s in\n", t.UDPActive, t.UDPFlows, t.UDPFailed, fmtBytes(t.UDPBytesOut), fmtBytes(t.UDPBytesIn))
+	fmt.Fprintf(b, "  ping      %d requests / %d answered\n", t.Pings, t.Pongs)
+	fmt.Fprintf(b, "  dns       %d answered / %d nxdomain\n", t.DNSAnswered, t.DNSNXDomain)
+}
+
+// fmtBytes renders a byte count in binary units: 1536 -> "1.5 KiB".
+func fmtBytes(n int64) string {
+	if n < 1024 {
+		return fmt.Sprintf("%d B", n)
+	}
+	v, unit := float64(n)/1024, 0
+	for v >= 1024 && unit < len("KMGTPE")-1 {
+		v /= 1024
+		unit++
+	}
+	return fmt.Sprintf("%.1f %ciB", v, "KMGTPE"[unit])
+}
+
+// fmtAge renders a duration to the second, switching to days and hours past a
+// day (a daemon stays up for weeks; "412h3m5s" is not readable).
+func fmtAge(d time.Duration) string {
+	d = max(d, 0).Truncate(time.Second)
+	if d < 24*time.Hour {
+		return d.String()
+	}
+	return fmt.Sprintf("%dd%dh", d/(24*time.Hour), d%(24*time.Hour)/time.Hour)
 }
 
 // runServicesClient lists the advertised VIP services the daemon can see on

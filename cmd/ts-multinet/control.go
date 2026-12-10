@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"tailscale.com/ipn/ipnstate"
@@ -145,10 +146,15 @@ type Daemon struct {
 	// health is the self-heal watchdog's per-tailnet memory. Written only by
 	// healthWatch (one goroutine), so it needs no lock of its own.
 	health map[string]*tailnetHealth
+
+	// /metrics runtime info (metrics.go); the per-tailnet counters live in reg.
+	started       time.Time
+	dnsUpstream   string       // effective upstream resolver, set once by main
+	hostsRewrites atomic.Int64 // hosts-block writes that changed the file
 }
 
 func newDaemon(nets []*Tailnet, reg *registry, cfgPath, hostsFile string) *Daemon {
-	return &Daemon{tailnets: nets, reg: reg, cfgPath: cfgPath, hostsFile: hostsFile, peerShorts: livePeerShorts, services: liveServices, peerTagsByShort: livePeerTagsByShort, serviceTags: liveServiceTags, tunRetries: map[string]bool{}, health: map[string]*tailnetHealth{}}
+	return &Daemon{tailnets: nets, reg: reg, cfgPath: cfgPath, hostsFile: hostsFile, peerShorts: livePeerShorts, services: liveServices, peerTagsByShort: livePeerTagsByShort, serviceTags: liveServiceTags, tunRetries: map[string]bool{}, health: map[string]*tailnetHealth{}, started: time.Now()}
 }
 
 // livePeerTagsByShort is the production peerTagsByShort: live status,
@@ -321,6 +327,10 @@ func (d *Daemon) startOne(tc TailnetConf) error {
 		d.reg.remove(tc.Name)
 		return err
 	}
+	m := d.reg.metricsFor(tc.Name)
+	m.starts.Add(1)
+	m.startedAt.Store(time.Now().UnixNano())
+	m.health.Store(nil) // the watchdog has not probed this instance yet
 	d.mu.Lock()
 	d.tailnets = append(d.tailnets, tn)
 	d.mu.Unlock()
@@ -515,6 +525,7 @@ func (d *Daemon) applySelections() {
 	if changed, err := writeHostsBlock(d.hostsFile, entries); err != nil {
 		slog.Error("hosts block rewrite failed", "path", d.hostsFile, "err", err)
 	} else if changed {
+		d.hostsRewrites.Add(1)
 		slog.Info("hosts block updated", "path", d.hostsFile, "entries", len(entries))
 	}
 }
@@ -732,6 +743,7 @@ func (d *Daemon) controlMux() *http.ServeMux {
 	mux.HandleFunc("GET /peers", d.handlePeers)
 	mux.HandleFunc("GET /services", d.handleServices)
 	mux.HandleFunc("GET /applied", d.handleApplied)
+	mux.HandleFunc("GET /metrics", d.handleMetrics)
 	mux.HandleFunc("GET /check", d.handleCheck)
 	mux.HandleFunc("GET /config", d.handleConfig)
 	mux.HandleFunc("POST /config", d.handleUpdateConfig)
@@ -1055,10 +1067,17 @@ func (d *Daemon) checkHealth(ctx context.Context, force bool) {
 			h.lastOnline = now
 			h.everOnline = true
 		}
+		m := d.reg.metricsFor(tn.conf.Name)
+		hj := &healthJSON{Online: online, CheckedAt: now, Reason: reason}
+		if !online {
+			hj.OfflineSince = h.offlineSince
+		}
+		m.health.Store(hj) // published for /metrics; h itself stays watchdog-private
 		dead := tn.forwarderDead()
 		if !needsRestart(h, dead, now, force) {
 			continue
 		}
+		m.watchdogRestarts.Add(1)
 		slog.Warn("tailnet unhealthy — restarting in place (node state kept, no re-login)",
 			"name", tn.conf.Name, "online", online, "forwarder_dead", dead, "after_network_change", force,
 			"last_online", h.lastOnline.Format(time.RFC3339))
