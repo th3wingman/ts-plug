@@ -44,7 +44,11 @@ jobs:
             build "$tool" "$cmd" linux  arm   linux-armv7 7
             build "$tool" "$cmd" darwin arm64 darwin-arm64
           done
-          cp scripts/install-systemd.sh dist/
+          # ts-multinet is Linux-only (raw TUN + gVisor)
+          build ts-multinet cmd/ts-multinet linux amd64 linux-amd64
+          build ts-multinet cmd/ts-multinet linux arm64 linux-arm64
+          build ts-multinet cmd/ts-multinet linux arm   linux-armv7 7
+          cp scripts/install-systemd.sh scripts/install-ts-multinet.sh dist/
           (cd dist && sha256sum -- * > SHA256SUMS)
           ls -l dist
 
