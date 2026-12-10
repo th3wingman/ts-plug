@@ -90,6 +90,10 @@ export function errMsg(tailnet, text) {
   state.msgs[tailnet] = { kind: "error", text };
 }
 
+// pollHooks run after every refresh, for a module that keeps its own data in
+// step with the poll (charts.js) without shared.js importing it back.
+export const pollHooks = [];
+
 // lastSig is the render signature of the last painted view. Polling skips the
 // re-render when nothing changed, so the 5s tick no longer tears down (and
 // scroll-resets) a table the user is reading.
@@ -144,6 +148,7 @@ export async function refresh() {
   }
   paintApplied(); // topbar: applied vs. config-file drift
   paintMetrics(); // counters move every poll: in place, never via renderSig
+  for (const hook of pollHooks) hook();
   const sig = renderSig();
   if (sig === lastSig) return; // nothing changed — leave the DOM alone
   // rerender reports whether it painted: a focused input suppresses it, and

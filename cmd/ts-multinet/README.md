@@ -264,8 +264,10 @@ into their own group), so any tailnet is one click from any page; hash routes:
   mode (all hosts / all services / auto rules / locked) and **Enable /
   Disable**. A **Runtime** row follows: daemon uptime and memory, open
   connections, traffic, failed connections, pings and DNS — every tailnet
-  summed. Disabled tailnets are a compact list below. Click a card to drill
-  in.
+  summed — with four charts of the last hour (throughput, packets per second,
+  connections opened and failed per minute, open connections; hover for the
+  values at a moment). Disabled tailnets are a compact grid below. Click a card
+  to drill in.
 - **Tailnet detail** (`#/tailnet/<name>`) — a header with breadcrumb, state,
   node facts and **Log in / Restart / Enable-Disable**; health tiles (DNS,
   peers, services, exposed, selected offline); tabs with selected/total
@@ -286,7 +288,8 @@ into their own group), so any tailnet is one click from any page; hash routes:
   (`#/tailnet/<name>/runtime`): the watchdog's verdict (and why, when it reads
   offline), uptime and restarts, home DERP and direct/relayed peers, node-key
   expiry, tsnet warnings, connections, traffic, DNS and synthetic addresses
-  used — see **Metrics** below. **Settings**
+  used, and the same four charts for this tailnet alone — see **Metrics**
+  below. **Settings**
   (`#/tailnet/<name>/settings`): domain, hostname, allow-all, resource chips,
   auto-select rule chips (`tag:x` / `host:glob` / `svc:glob` / `tcp:port`, added and removed
   in place, with the add field autocompleting from the tailnet's live tags,
@@ -521,11 +524,18 @@ upstream — then each running tailnet: the watchdog's last verdict and the
 reason it reads offline, uptime, starts and watchdog-forced restarts, home
 DERP, node-key expiry, active/direct peers, tsnet health warnings, synthetic
 addresses used, and the datapath counters (TCP/UDP connections open, total
-and failed, bytes each way, pings sent and answered, DNS answered and
-NXDOMAIN). Counters run since the daemon started and survive a tailnet
-restart; the daemon block's traffic lines are every tailnet summed, including
-ones stopped since. The UI shows the same on the Overview and on each
-tailnet's **Runtime** tab.
+and failed, bytes each way, packets through the TUN, pings sent and answered,
+DNS answered and NXDOMAIN). Counters run since the daemon started and survive
+a tailnet restart; the daemon block's traffic lines are every tailnet summed,
+including ones stopped since. The UI shows the same on the Overview and on
+each tailnet's **Runtime** tab.
+
+The daemon also keeps the last hour in 10s steps, in memory only (a daemon
+restart starts it over): `GET /metrics/history` returns it for every tailnet
+summed, `?tailnet=<name>` for one — bytes, packets, connections opened and
+failed per step, and connections open at the end of each. Time the host spent
+suspended is recorded as empty steps, so the time axis stays true. The UI
+charts are drawn from it.
 
 **Recovery.** tsnet normally reconnects on its own after a network outage, but
 a node can get stuck (backend not Running, the control-plane poll never

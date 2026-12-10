@@ -235,7 +235,6 @@ details[open] > .sidenav__heading--toggle::before {
 main {
   padding: 28px 32px 48px;
   min-width: 0;
-  max-width: calc(1500px / var(--ui-scale)); /* same on-screen width at every text size */
 }
 
 /* --- page header ----------------------------------------------------------- */
@@ -496,7 +495,7 @@ code {
 
 .stats {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); /* fit: a short row stretches instead of leaving empty tracks */
   gap: 12px;
   margin-bottom: 22px;
 }
@@ -542,11 +541,123 @@ code {
   font-size: 18px;
 }
 
+/* --- runtime charts --------------------------------------------------------- */
+
+/* Four charts: 2x2, one row on a very wide window, one column on a narrow
+   one — fixed steps, so a row never ends with a lone chart. */
+.charts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 22px;
+}
+@media (min-width: 2200px) {
+  .charts {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+.chart {
+  margin: 0;
+  padding: 12px 14px 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.chart__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+.chart__title {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--faint);
+}
+.chart__legend {
+  display: flex;
+  gap: 14px;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.chart__key::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 2px;
+}
+.chart__key--accent::before {
+  background: var(--accent);
+}
+.chart__key--ok::before {
+  background: var(--ok);
+}
+.chart__key--err::before {
+  background: var(--err);
+}
+.chart__plot {
+  position: relative;
+  height: 120px;
+  border-bottom: 1px solid var(--border-strong);
+  /* gridlines at 100 / 75 / 50 / 25 % of the y axis */
+  background: repeating-linear-gradient(to bottom, var(--border) 0, var(--border) 1px, transparent 1px, transparent 25%);
+  cursor: crosshair;
+}
+.chart__svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible; /* a line at the very top keeps its full stroke */
+}
+.chart__line {
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+.chart__line--accent {
+  stroke: var(--accent);
+}
+.chart__line--ok {
+  stroke: var(--ok);
+}
+.chart__line--err {
+  stroke: var(--err);
+}
+.chart__cursor {
+  stroke: var(--muted);
+  stroke-dasharray: 3 3;
+}
+.chart__ymax {
+  position: absolute;
+  top: 3px;
+  left: 0;
+  padding: 0 5px 0 0;
+  background: var(--surface); /* stays legible over a line that reaches the top */
+  font-size: 11px;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.chart__x {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+
 /* --- overview cards -------------------------------------------------------- */
 
 .cards {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(330px, 1fr));
   gap: 14px;
   margin-bottom: 28px;
 }
@@ -646,24 +757,25 @@ code {
   gap: 6px;
 }
 
+/* Rows flow into as many columns as fit. auto-fill, not auto-fit: a row
+   stretched across a wide window parks its button far from its name. */
 .list {
   list-style: none;
   margin: 0;
   padding: 0;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(520px, 100%), 1fr));
+  gap: 8px;
 }
 .list__row {
   display: flex;
   align-items: center;
   gap: 14px;
   padding: 10px 14px;
-  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
   flex-wrap: wrap;
-}
-.list__row:last-child {
-  border-bottom: none;
 }
 .list__name {
   font-weight: 600;
@@ -672,6 +784,10 @@ code {
 }
 .list__meta {
   flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--muted);
   font-family: var(--mono);
   font-size: 12px;
@@ -1169,5 +1285,8 @@ details.panel pre {
   }
   .card__metrics {
     grid-template-columns: repeat(2, 1fr);
+  }
+  .charts {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

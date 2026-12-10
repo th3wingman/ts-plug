@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -40,6 +41,9 @@ func TestMetricsCountTCP(t *testing.T) {
 	// every byte came back, so both directions are fully counted before close
 	if got := m.traffic(); got.TCPConns != 1 || got.TCPActive != 1 || got.TCPBytesOut != size || got.TCPBytesIn != size {
 		t.Fatalf("open connection: %+v, want 1 conn, 1 active, %d bytes each way", got, size)
+	}
+	if got := m.traffic(); got.PacketsOut == 0 || got.PacketsIn == 0 {
+		t.Errorf("packets: %d out / %d in, want both counted", got.PacketsOut, got.PacketsIn)
 	}
 	c.Close()
 	for deadline := time.Now().Add(3 * time.Second); m.tcpActive.Load() != 0; time.Sleep(5 * time.Millisecond) {
@@ -93,6 +97,79 @@ func TestMetricsSurviveRestart(t *testing.T) {
 	}
 	if m.health.Load() != nil {
 		t.Error("the watchdog's verdict on the old instance outlived the restart")
+	}
+}
+
+// A step records what the counters gained since the last one, oldest first;
+// time the daemon slept through becomes empty steps; the ring keeps the
+// newest historyLen.
+func TestHistory(t *testing.T) {
+	reg, err := newRegistry(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := reg.metricsFor("dev")
+	t0 := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	eq := func(what string, got []int64, want ...int64) {
+		t.Helper()
+		if !slices.Equal(got, want) {
+			t.Errorf("%s = %v, want %v", what, got, want)
+		}
+	}
+
+	m.tcpOut.Add(1000)
+	m.pktsOut.Add(10)
+	m.tcpConns.Add(2)
+	m.tcpFailed.Add(1)
+	m.tcpActive.Add(2)
+	reg.stepHistory(t0)
+	m.tcpOut.Add(500)
+	m.udpOut.Add(100)
+	m.tcpActive.Add(-1)
+	reg.stepHistory(t0.Add(historyStep))
+
+	h, ok := reg.historyOf("DEV")
+	if !ok || h.StepSeconds != 10 || !h.End.Equal(t0.Add(historyStep)) {
+		t.Fatalf("history = %+v, %v", h, ok)
+	}
+	eq("bytes_out", h.BytesOut, 1000, 600)
+	eq("packets_out", h.PacketsOut, 10, 0)
+	eq("opened", h.Opened, 2, 0)
+	eq("failed", h.Failed, 1, 0)
+	eq("open", h.Open, 2, 1) // a gauge: the value, not a delta
+
+	// the lid was closed for five steps: four empty ones, then the real one
+	reg.metricsFor("lab").tcpOut.Add(7)
+	reg.stepHistory(t0.Add(6 * historyStep))
+	h, _ = reg.historyOf("dev")
+	eq("dev after a gap", h.BytesOut, 1000, 600, 0, 0, 0, 0, 0)
+	h, _ = reg.historyOf("lab")
+	eq("lab, new since the gap", h.BytesOut, 7)
+	h, _ = reg.historyOf("")
+	eq("totals", h.BytesOut, 1000, 600, 0, 0, 0, 0, 7)
+
+	if _, ok := reg.historyOf("nope"); ok || len(reg.metrics) != 2 {
+		t.Errorf("unknown tailnet: ok=%v, %d entries; a lookup must not create one", ok, len(reg.metrics))
+	}
+
+	for i := range historyLen {
+		m.tcpOut.Add(int64(i + 1))
+		reg.stepHistory(t0.Add(time.Duration(7+i) * historyStep))
+	}
+	h, _ = reg.historyOf("dev")
+	if len(h.BytesOut) != historyLen || h.BytesOut[0] != 1 || h.BytesOut[historyLen-1] != historyLen {
+		t.Errorf("ring: %d steps, first %d, last %d; want %d, 1, %d", len(h.BytesOut), h.BytesOut[0], h.BytesOut[len(h.BytesOut)-1], historyLen, historyLen)
+	}
+}
+
+func TestMetricsHistoryEndpoint(t *testing.T) {
+	d, _ := stubDaemon(t)
+	rec := doReq(t, d, "GET", "/metrics/history", "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"step_seconds":10`) || !strings.Contains(rec.Body.String(), `"bytes_out":[]`) {
+		t.Fatalf("history before the first step = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(t, d, "GET", "/metrics/history?tailnet=nope", ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("history of an unknown tailnet = %d, want 404", rec.Code)
 	}
 }
 
@@ -177,6 +254,7 @@ func TestFormatMetrics(t *testing.T) {
 		"derp fra, key expires in 89d0h, 4 active peers (3 direct)",
 		"warning   clock skew",
 		"2 active / 5 total / 0 failed, 0 B out / 3.0 MiB in",
+		"packets   0 out / 0 in",
 		"14 / 254 synthetic addresses used",
 		"lab — NeedsLogin\n",
 		"online, checked 12s ago",

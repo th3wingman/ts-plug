@@ -59,6 +59,7 @@ func (f *forwarder) handleICMPv4Echo(pkt []byte) {
 	f.m.pongs.Add(1)
 	slog.Debug("icmp: echo reply", "tailnet", f.name, "host", host, "ip", ipStr, "rtt", rtt)
 	if reply := buildEchoReply(pkt); reply != nil {
+		f.m.pktsIn.Add(1) // written here, not by the stack's pump
 		if _, err := f.tun.Write(reply); err != nil && ctx.Err() == nil {
 			slog.Warn("icmp: tun write", "tailnet", f.name, "err", err)
 		}

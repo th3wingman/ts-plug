@@ -36,6 +36,8 @@ type registry struct {
 	// and the responder's upstream totals, which belong to no tailnet.
 	metrics                         map[string]*tailnetMetrics
 	dnsForwarded, dnsUpstreamFailed atomic.Int64
+	totalHist                       history   // every tailnet summed, for the graphs
+	histEnd                         time.Time // when the newest history step closed; guarded by mu
 }
 
 type tnEntry struct {

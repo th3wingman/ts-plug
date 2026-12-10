@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"os"
@@ -31,10 +32,12 @@ type tailnetMetrics struct {
 	tcpOut, tcpIn                  atomic.Int64 // bytes host → tailnet, tailnet → host
 	udpFlows, udpActive, udpFailed atomic.Int64 // failed: a mapped host that could not be resolved or dialed
 	udpOut, udpIn                  atomic.Int64
+	pktsOut, pktsIn                atomic.Int64 // IP packets read from the TUN, written to it
 	pings, pongs                   atomic.Int64 // ICMP echo requests for a mapped host; those the peer answered
 	dnsAnswered, dnsNXDomain       atomic.Int64
 
 	health atomic.Pointer[healthJSON] // the watchdog's latest verdict; nil until it has probed this instance
+	hist   history                    // the last hour, for the graphs
 }
 
 // trafficJSON is the datapath counters of one tailnet, or of all of them
@@ -50,6 +53,8 @@ type trafficJSON struct {
 	UDPFailed   int64 `json:"udp_failed"`
 	UDPBytesOut int64 `json:"udp_bytes_out"`
 	UDPBytesIn  int64 `json:"udp_bytes_in"`
+	PacketsOut  int64 `json:"packets_out"`  // IP packets read from the TUN (host → tailnet)
+	PacketsIn   int64 `json:"packets_in"`   // written to it
 	Pings       int64 `json:"pings"`        // ICMP echo requests for a mapped host
 	Pongs       int64 `json:"pongs"`        // of those, answered by the peer
 	DNSAnswered int64 `json:"dns_answered"` // queries answered from this tailnet
@@ -62,6 +67,7 @@ func (m *tailnetMetrics) traffic() trafficJSON {
 		TCPBytesOut: m.tcpOut.Load(), TCPBytesIn: m.tcpIn.Load(),
 		UDPFlows: m.udpFlows.Load(), UDPActive: m.udpActive.Load(), UDPFailed: m.udpFailed.Load(),
 		UDPBytesOut: m.udpOut.Load(), UDPBytesIn: m.udpIn.Load(),
+		PacketsOut: m.pktsOut.Load(), PacketsIn: m.pktsIn.Load(),
 		Pings: m.pings.Load(), Pongs: m.pongs.Load(),
 		DNSAnswered: m.dnsAnswered.Load(), DNSNXDomain: m.dnsNXDomain.Load(),
 	}
@@ -78,6 +84,8 @@ func (t *trafficJSON) add(o trafficJSON) {
 	t.UDPFailed += o.UDPFailed
 	t.UDPBytesOut += o.UDPBytesOut
 	t.UDPBytesIn += o.UDPBytesIn
+	t.PacketsOut += o.PacketsOut
+	t.PacketsIn += o.PacketsIn
 	t.Pings += o.Pings
 	t.Pongs += o.Pongs
 	t.DNSAnswered += o.DNSAnswered
@@ -126,6 +134,147 @@ func (r *registry) pool(tailnet string) (used, total int) {
 		}
 	}
 	return 0, 0
+}
+
+const (
+	historyStep = 10 * time.Second
+	historyLen  = 360 // an hour of historyStep buckets
+)
+
+// histPoint is one historyStep of traffic: what the counters gained during
+// the step, and how many connections were open when it ended.
+type histPoint struct {
+	bytesOut, bytesIn, pktsOut, pktsIn, opened, failed, open int64
+}
+
+// history is a ring of the last historyLen steps. Only stepHistory writes.
+type history struct {
+	mu   sync.Mutex
+	prev trafficJSON // the counters when the last step closed
+	buf  [historyLen]histPoint
+	n    int // steps recorded so far; the ring holds the last min(n, historyLen)
+}
+
+// record closes one step: gap empty steps first (time the daemon slept
+// through), then what the counters gained since the previous record.
+func (h *history) record(now trafficJSON, gap int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.n == 0 {
+		gap = 0 // nothing recorded before the gap: no timeline to keep honest
+	}
+	for range gap {
+		h.buf[h.n%historyLen] = histPoint{}
+		h.n++
+	}
+	p := h.prev
+	h.buf[h.n%historyLen] = histPoint{
+		bytesOut: now.TCPBytesOut + now.UDPBytesOut - p.TCPBytesOut - p.UDPBytesOut,
+		bytesIn:  now.TCPBytesIn + now.UDPBytesIn - p.TCPBytesIn - p.UDPBytesIn,
+		pktsOut:  now.PacketsOut - p.PacketsOut,
+		pktsIn:   now.PacketsIn - p.PacketsIn,
+		opened:   now.TCPConns + now.UDPFlows - p.TCPConns - p.UDPFlows,
+		failed:   now.TCPFailed + now.UDPFailed - p.TCPFailed - p.UDPFailed,
+		open:     now.TCPActive + now.UDPActive,
+	}
+	h.n++
+	h.prev = now
+}
+
+// historyJSON is the /metrics/history reply: up to an hour in step_seconds
+// buckets, oldest first, the newest ending at end. Every series but open is
+// a count per step — divide by step_seconds for a rate.
+type historyJSON struct {
+	StepSeconds int       `json:"step_seconds"`
+	End         time.Time `json:"end,omitzero"` // absent until the first step closes
+	BytesOut    []int64   `json:"bytes_out"`    // host → tailnet, TCP and UDP payload
+	BytesIn     []int64   `json:"bytes_in"`
+	PacketsOut  []int64   `json:"packets_out"` // IP packets read from the TUN
+	PacketsIn   []int64   `json:"packets_in"`  // written to it
+	Opened      []int64   `json:"opened"`      // TCP connections and UDP flows proxied
+	Failed      []int64   `json:"failed"`      // refused: no mapping, resolve or dial failure
+	Open        []int64   `json:"open"`        // open when the step ended
+}
+
+func (h *history) json(end time.Time) historyJSON {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	n := min(h.n, historyLen)
+	out := historyJSON{
+		StepSeconds: int(historyStep / time.Second), End: end,
+		BytesOut: make([]int64, n), BytesIn: make([]int64, n),
+		PacketsOut: make([]int64, n), PacketsIn: make([]int64, n),
+		Opened: make([]int64, n), Failed: make([]int64, n), Open: make([]int64, n),
+	}
+	for i := range n {
+		p := h.buf[(h.n-n+i)%historyLen]
+		out.BytesOut[i], out.BytesIn[i] = p.bytesOut, p.bytesIn
+		out.PacketsOut[i], out.PacketsIn[i] = p.pktsOut, p.pktsIn
+		out.Opened[i], out.Failed[i], out.Open[i] = p.opened, p.failed, p.open
+	}
+	return out
+}
+
+// recordHistory closes one history step per historyStep until ctx ends.
+func (r *registry) recordHistory(ctx context.Context) {
+	tick := time.NewTicker(historyStep)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			r.stepHistory(time.Now())
+		}
+	}
+}
+
+// stepHistory closes a step for every tailnet and for the totals. The ticker
+// stands still while the host is suspended, so wall-clock time it skipped is
+// filled with empty steps — otherwise the hour before a lid-close would read
+// as the last few minutes.
+func (r *registry) stepHistory(now time.Time) {
+	now = now.Round(0) // wall clock only: the monotonic reading stops during suspend
+	r.mu.Lock()
+	gap := 0
+	if !r.histEnd.IsZero() {
+		gap = min(max(int((now.Sub(r.histEnd)+historyStep/2)/historyStep)-1, 0), historyLen)
+	}
+	r.histEnd = now
+	var total trafficJSON
+	for _, m := range r.metrics {
+		t := m.traffic()
+		m.hist.record(t, gap)
+		total.add(t)
+	}
+	r.mu.Unlock()
+	r.totalHist.record(total, gap)
+}
+
+// historyOf returns one tailnet's history, or every tailnet summed for "".
+// It never creates an entry: the name arrives straight from a query string.
+func (r *registry) historyOf(tailnet string) (historyJSON, bool) {
+	r.mu.Lock()
+	end, h := r.histEnd, &r.totalHist
+	if tailnet != "" {
+		m := r.metrics[strings.ToLower(tailnet)]
+		if m == nil {
+			r.mu.Unlock()
+			return historyJSON{}, false
+		}
+		h = &m.hist
+	}
+	r.mu.Unlock()
+	return h.json(end), true
+}
+
+func (d *Daemon) handleMetricsHistory(w http.ResponseWriter, r *http.Request) {
+	h, ok := d.reg.historyOf(r.URL.Query().Get("tailnet"))
+	if !ok {
+		writeErr(w, http.StatusNotFound, "no traffic recorded for that tailnet")
+		return
+	}
+	writeJSON(w, h)
 }
 
 // countReader adds every byte read to n, so a long-lived connection shows

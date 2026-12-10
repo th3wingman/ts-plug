@@ -48,6 +48,7 @@ import {
   probePeers,
   removeTailnet,
 } from "./shared.js";
+import { runtimeCharts } from "./charts.js";
 
 const inConfig = (name) =>
   (state.config?.tailnets || []).some((t) => t.name === name);
@@ -283,7 +284,7 @@ export function renderTailnet(root, name, tab) {
   root.append(body);
   if (activeTab === "settings") renderSettings(body, name, s, tc);
   else if (activeTab === "services") renderServices(body, name, s, tc);
-  else if (activeTab === "runtime") body.append(runtimeStats(name)); // refresh() refills it in place
+  else if (activeTab === "runtime") body.append(runtimeStats(name), runtimeCharts(name)); // each poll refills both in place
   else renderPeers(body, name, s, tc);
   return true;
 }

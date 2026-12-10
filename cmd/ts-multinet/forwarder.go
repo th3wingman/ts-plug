@@ -125,6 +125,7 @@ func (f *forwarder) tunToStack(ctx context.Context) error {
 		if n == 0 {
 			continue
 		}
+		f.m.pktsOut.Add(1)
 		var proto tcpip.NetworkProtocolNumber
 		switch buf[0] >> 4 {
 		case 4:
@@ -163,6 +164,7 @@ func (f *forwarder) stackToTun(ctx context.Context) error {
 			}
 			return err
 		}
+		f.m.pktsIn.Add(1)
 	}
 }
 

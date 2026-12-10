@@ -334,6 +334,7 @@ func main() {
 	go daemon.serveControl(ctx, *flagSock)
 	go serveUI(ctx, daemon, orDefault(cfg.UIListen, "127.0.0.1:8123"))
 	go daemon.healthWatch(ctx) // self-heal a tailnet left dark by a network outage
+	go reg.recordHistory(ctx)  // the last hour of traffic, for the UI graphs
 
 	// SIGHUP reloads the config file and syncs tailnets to it.
 	hup := make(chan os.Signal, 1)

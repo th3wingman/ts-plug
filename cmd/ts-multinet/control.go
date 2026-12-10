@@ -744,6 +744,7 @@ func (d *Daemon) controlMux() *http.ServeMux {
 	mux.HandleFunc("GET /services", d.handleServices)
 	mux.HandleFunc("GET /applied", d.handleApplied)
 	mux.HandleFunc("GET /metrics", d.handleMetrics)
+	mux.HandleFunc("GET /metrics/history", d.handleMetricsHistory)
 	mux.HandleFunc("GET /check", d.handleCheck)
 	mux.HandleFunc("GET /config", d.handleConfig)
 	mux.HandleFunc("POST /config", d.handleUpdateConfig)

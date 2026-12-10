@@ -48,6 +48,7 @@ func TestUIHandlerServesIndex(t *testing.T) {
 		{"/views/overview.js", "renderOverview"},
 		{"/views/tailnet.js", "renderTailnet"},
 		{"/views/config.js", "renderConfig"},
+		{"/views/charts.js", "runtimeCharts"},
 		{"/style.css", "--accent"},
 	} {
 		code, ct, body := get(tc.path)

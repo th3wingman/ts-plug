@@ -229,6 +229,7 @@ func formatMetrics(m metricsJSON, now time.Time) string {
 func writeTraffic(b *strings.Builder, t trafficJSON) {
 	fmt.Fprintf(b, "  tcp       %d active / %d total / %d failed, %s out / %s in\n", t.TCPActive, t.TCPConns, t.TCPFailed, fmtBytes(t.TCPBytesOut), fmtBytes(t.TCPBytesIn))
 	fmt.Fprintf(b, "  udp       %d active / %d total / %d failed, %s out / %s in\n", t.UDPActive, t.UDPFlows, t.UDPFailed, fmtBytes(t.UDPBytesOut), fmtBytes(t.UDPBytesIn))
+	fmt.Fprintf(b, "  packets   %d out / %d in\n", t.PacketsOut, t.PacketsIn)
 	fmt.Fprintf(b, "  ping      %d requests / %d answered\n", t.Pings, t.Pongs)
 	fmt.Fprintf(b, "  dns       %d answered / %d nxdomain\n", t.DNSAnswered, t.DNSNXDomain)
 }
