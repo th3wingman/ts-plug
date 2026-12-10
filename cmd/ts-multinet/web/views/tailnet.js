@@ -9,7 +9,6 @@ import {
   domainOf,
   hostnameOf,
   stateBadge,
-  dnsDot,
   msgEl,
   fieldRow,
   textInput,
@@ -37,6 +36,9 @@ import {
   setReportPosture,
   previewPosture,
   enabledButton,
+  pageHead,
+  statCard,
+  blanketBar,
   resetIdentity,
   peerCols,
   setPeerCol,
@@ -152,73 +154,49 @@ const svcPort = (svc) => {
   return m ? Number(m[0]) : 80;
 };
 
-// --- health strip -------------------------------------------------------------
+// --- header + health ------------------------------------------------------------
 
 const dnsLabel = (reg) =>
-  reg === true ? "registered" : reg === false ? "hosts block only" : "unknown";
+  reg === true ? "registered" : reg === false ? "hosts file only" : "unknown";
 
-const fact = (label, value) =>
-  h(
-    "span",
-    { class: "fact" },
-    h("span", { class: "fact__label" }, label),
-    h("span", { class: "fact__value" }, value),
-  );
-
-// statsStrip is the at-a-glance health line above the tabs: what the daemon
-// reports about this tailnet, so "it works" is visible instead of assumed.
-// `exposed` pairs the live hosts-block count with the effective selection
-// (server-side flags: explicit, locked, allow-all, auto rules) — a gap
-// between them is the drift worth seeing.
-function statsStrip(s, tc, name) {
-  if (!s) {
+// statsGrid is the at-a-glance health of this tailnet, so "it works" is
+// visible instead of assumed. `exposed` pairs the live hosts-block count with
+// the effective selection (explicit, locked, allow-all, auto rules) — a gap is
+// the drift worth seeing; selected-but-offline peers are the other trap (the
+// name resolves, the connection times out).
+function statsGrid(s, name) {
+  if (!s || s.state !== "Running") {
     return h(
       "div",
       { class: "stats" },
-      h("span", { class: "hint" }, "no live status — the node is not running"),
+      statCard("status", s?.state || "stopped", confFor(name).enabled === false
+        ? "click Enable to start it — identity and login are kept"
+        : "peers and services appear once the node is Running", "idle"),
     );
   }
   const peers = state.peers.find((x) => x.name === name)?.peers || [];
   const services = state.services.find((x) => x.name === name)?.services || [];
   const pSel = peers.filter((p) => p.selected).length;
   const sSel = services.filter((x) => x.selected).length;
+  const downSel = peers.filter((p) => p.selected && !p.online);
   const wanted = pSel + sSel;
   const live = s.selected ?? 0;
-  // DNS and the hosts block only exist for a running node: report them
-  // neutrally otherwise rather than crying wolf about \"not registered\".
-  const running = s.state === "Running";
-  const reg = running ? s.dns_registered : undefined;
-  const stale = running && live < wanted;
+  const reg = s.dns_registered;
   return h(
     "div",
     { class: "stats" },
-    fact("dns", h("span", {}, dnsDot(reg), dnsLabel(reg))),
-    fact("peers", `${s.up ?? 0}/${s.peers ?? 0} up · ${pSel} selected`),
-    fact("services", `${services.length} · ${sSel} selected`),
-    h(
-      "span",
-      { class: "fact" + (stale ? " is-stale" : "") },
-      h("span", { class: "fact__label" }, "exposed"),
-      h(
-        "span",
-        {
-          class: "fact__value",
-          title: stale
-            ? `${wanted - live} selected resource(s) are not in the hosts block`
-            : "live in the hosts block / selected",
-        },
-        `${live}/${wanted}`,
-      ),
-    ),
-  );
-}
-
-// sectionRow is a full-width group header inside a table body.
-function sectionRow(span, label) {
-  return h(
-    "tr",
-    { class: "section-row" },
-    h("td", { colspan: "" + span }, label),
+    statCard("dns", dnsLabel(reg), "systemd-resolved routing",
+      reg === true ? "ok" : reg === false ? "warn" : "idle"),
+    statCard("peers up", `${s.up ?? 0} / ${s.peers ?? 0}`, `${pSel} selected`),
+    statCard("services", String(services.length), `${sSel} selected`),
+    statCard("exposed", `${live} / ${wanted}`, "in the hosts file / selected",
+      live < wanted ? "warn" : "ok",
+      live < wanted ? `${wanted - live} selected resource(s) are not in the hosts file` : ""),
+    downSel.length
+      ? statCard("selected offline", String(downSel.length),
+          "names resolve, connections time out", "warn",
+          downSel.map((p) => p.name).join(", "))
+      : null,
   );
 }
 
@@ -242,63 +220,58 @@ export function renderTailnet(root, name, tab) {
     return true;
   }
 
-  root.append(
-    h(
-      "div",
-      { class: "crumb" },
-      h("a", { class: "crumb__back", href: "#/" }, "← overview"),
-      h("span", { class: "crumb__sep" }, "/"),
-      h("span", { class: "crumb__here" }, name),
-    ),
-  );
-
-  // header: identity + the one action that belongs to a node waiting for
-  // login (a disabled tailnet is off on purpose — the Settings toggle
-  // re-enables it; a parked one needs a retry, not a login)
-  const head = h(
-    "div",
-    { class: "detail__head" },
-    h("span", { class: "detail__name" }, name),
-    stateBadge(s?.state),
-    h("span", { class: "hint" }, `hostname ${s?.hostname || hostnameOf(tc)}`),
-    h("span", { class: "hint" }, `our ip ${s?.assigned_ip || "—"}`),
-  );
-  if (!s || s.state === "NeedsLogin") {
-    head.append(
-      h(
-        "button",
-        {
-          class: "btn btn--primary",
-          type: "button",
-          onclick: () => doLogin(name),
-        },
-        "Login",
-      ),
-    );
+  // header actions: Login belongs to a node waiting for it (a disabled
+  // tailnet is off on purpose — Enable sits next to it instead)
+  const actions = [];
+  if (tc.enabled !== false && (!s || s.state === "NeedsLogin")) {
+    actions.push(h("button", { class: "btn btn--primary", type: "button", onclick: () => doLogin(name) }, "Log in"));
   }
-  root.append(head);
+  if (s?.state === "Running") {
+    actions.push(h("button", { class: "btn", type: "button", title: "stop and start this node in place — state and login are kept", onclick: () => restartTailnet(name) }, "Restart"));
+  }
+  actions.push(enabledButton(name));
+
+  root.append(
+    pageHead({
+      crumbs: [["Overview", "#/"], [name]],
+      title: name,
+      badge: tc.enabled === false ? h("span", { class: "badge" }, "disabled") : stateBadge(s?.state),
+      meta: [
+        ["hostname", s?.hostname || hostnameOf(tc)],
+        ["node ip", s?.assigned_ip],
+        ["suffix", s?.suffix],
+        ["domain", domainOf(tc)],
+      ],
+      actions,
+    }),
+  );
 
   const msg = msgEl(state.msgs[name]);
   if (msg) root.append(msg);
 
-  root.append(statsStrip(s, tc, name));
+  root.append(statsGrid(s, name));
 
+  const peers = state.peers.find((x) => x.name === name)?.peers || [];
+  const services = state.services.find((x) => x.name === name)?.services || [];
+  const count = (xs) => h("span", { class: "tabs__count" }, `${xs.filter((x) => x.selected).length}/${xs.length}`);
   root.append(
     h(
       "nav",
-      { class: "subtabs" },
+      { class: "tabs", "aria-label": "Tailnet sections" },
       ...[
-        ["peers", "", "Peers"],
-        ["services", "/services", "Services"],
-        ["settings", "/settings", "Settings"],
-      ].map(([key, path, label]) =>
+        ["peers", "", "Peers", count(peers)],
+        ["services", "/services", "Services", count(services)],
+        ["settings", "/settings", "Settings", null],
+      ].map(([key, path, label, badge]) =>
         h(
           "a",
           {
-            class: "subtabs__btn" + (activeTab === key ? " is-active" : ""),
+            class: "tabs__tab" + (activeTab === key ? " is-active" : ""),
             href: `#/tailnet/${encodeURIComponent(name)}${path}`,
+            ...(activeTab === key ? { "aria-current": "page" } : {}),
           },
           label,
+          badge,
         ),
       ),
     ),
@@ -310,6 +283,16 @@ export function renderTailnet(root, name, tab) {
   else if (activeTab === "services") renderServices(body, name, s, tc);
   else renderPeers(body, name, s, tc);
   return true;
+}
+
+
+// sectionRow is a full-width group header inside a table body.
+function sectionRow(span, label) {
+  return h(
+    "tr",
+    { class: "section-row" },
+    h("td", { colspan: "" + span }, label),
+  );
 }
 
 // One-click rule toggles: the tag/port text shown in a row IS the rule —
@@ -412,7 +395,7 @@ function renderPeers(root, name, s, tc) {
             type: "checkbox",
             checked: true,
             disabled: true,
-            title: "allow-all selects every peer",
+            title: "All hosts is on — every peer is selected",
           })
         : locked.has(p.name)
           ? h("input", {
@@ -513,6 +496,7 @@ function renderPeers(root, name, s, tc) {
   });
 
   root.append(
+    blanketBar(name),
     h(
       "div",
       { class: "toolbar" },
@@ -585,7 +569,7 @@ function renderPeers(root, name, s, tc) {
           type: "button",
           disabled: !peers.length,
           title:
-            "select every peer on this tailnet, filter ignored (turns allow-all off)",
+            "select every peer on this tailnet, filter ignored; a one-time snapshot — turns All hosts off",
           onclick: () => selectAll(name, peers.map((p) => p.name)),
         },
         `select all ${peers.length}`,
@@ -609,7 +593,7 @@ function renderPeers(root, name, s, tc) {
   }
   if (tc.allow_all) {
     root.append(
-      h("p", { class: "hint" }, "allow-all is on — every peer is selected"),
+      h("p", { class: "hint" }, "All hosts is on — every peer is selected; turn it off above to pick peers one by one"),
     );
   }
   if (!s || s.state === "NeedsLogin" || s.state === "parked") {
@@ -746,6 +730,7 @@ function renderServices(root, name, s, tc) {
   });
 
   root.append(
+    blanketBar(name),
     h(
       "div",
       { class: "toolbar" },
@@ -781,7 +766,7 @@ function renderServices(root, name, s, tc) {
           type: "button",
           disabled: !services.length,
           title:
-            "select every advertised service on this tailnet, filter ignored (turns allow-all off)",
+            "select every advertised service on this tailnet, filter ignored; a one-time snapshot — turns All hosts off",
           onclick: () => selectAll(name, services.map((x) => x.name)),
         },
         `select all ${services.length}`,
@@ -809,15 +794,6 @@ function renderServices(root, name, s, tc) {
 
   if (state.peerErr[name]) {
     root.append(h("div", { class: "msg msg--error" }, state.peerErr[name]));
-  }
-  if (tc.allow_all) {
-    root.append(
-      h(
-        "p",
-        { class: "hint" },
-        "allow-all selects every peer; services stay on their own checkboxes",
-      ),
-    );
   }
   if (!s || s.state === "NeedsLogin" || s.state === "parked") {
     root.append(
@@ -1008,7 +984,7 @@ function renderSettings(root, name, s, tc) {
     h(
       "div",
       { class: "field" },
-      h("span", { class: "field__label" }, "allow all"),
+      h("span", { class: "field__label" }, "all hosts"),
       h(
         "label",
         { class: "switch" },

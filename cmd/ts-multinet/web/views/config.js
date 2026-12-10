@@ -4,7 +4,7 @@
 // which fields need a service restart. state_dir is deliberately not editable:
 // moving it would orphan every node's login state.
 
-import { h, state, msgEl, fieldRow, textInput, addTailnet, saveGlobals } from "./shared.js";
+import { h, state, msgEl, fieldRow, textInput, addTailnet, saveGlobals, pageHead } from "./shared.js";
 
 // GLOBALS mirrors the daemon's editable subset; the placeholder shows the
 // built-in default so an empty field reads as "leave as is".
@@ -18,6 +18,14 @@ const GLOBALS = [
 
 export function renderConfig(root) {
   root.replaceChildren();
+
+  root.append(
+    pageHead({
+      crumbs: [["Overview", "#/"], ["Config"]],
+      title: "Config",
+      meta: [["state dir", state.config?.state_dir]],
+    }),
+  );
 
   if (state.pageMsg) root.append(msgEl(state.pageMsg));
 

@@ -13,19 +13,23 @@
     daemon unreachable — retrying…
   </div>
 
-  <header class="topbar">
-    <a class="topbar__title" href="#/">ts-multinet</a>
-    <nav class="topbar__nav">
-      <a class="topbar__link" href="#/">Overview</a>
-      <a class="topbar__link" href="#/config">Config</a>
-    </nav>
-    <span class="topbar__spacer"></span>
-    <span id="applied" class="topbar__applied" title=""></span>
-    <button id="reload-btn" class="btn" type="button">Reload</button>
-    <span id="reload-msg" class="topbar__msg"></span>
-  </header>
+  <div class="shell">
+    <aside class="sidebar" aria-label="Navigation">
+      <a class="brand" href="#/">
+        <span class="brand__mark" aria-hidden="true">◎</span>
+        <span class="brand__name">ts-multinet</span>
+      </a>
+      <nav id="sidenav" class="sidenav"></nav>
+      <div class="sidebar__foot">
+        <span id="applied" class="applied" title=""></span>
+        <button id="reload-btn" class="btn btn--small" type="button"
+          title="re-read the config file and apply it live">Reload config</button>
+        <span id="reload-msg" class="sidebar__msg" role="status"></span>
+      </div>
+    </aside>
 
-  <main id="app"></main>
+    <main id="app"></main>
+  </div>
 
   <script type="module" src="./app.js"></script>
 </body>

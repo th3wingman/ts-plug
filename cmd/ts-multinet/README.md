@@ -252,19 +252,25 @@ The build pins an unstable Tailscale source snapshot in `go.mod`, currently
 updating the system `tailscaled` does not update the embedded library.
 
 The daemon serves a small control panel at **<http://127.0.0.1:8123>** (knob:
-`ui_listen`) — same API the CLI talks to, rendered for a browser. Drill-down
-layout, hash routes:
+`ui_listen`) — same API the CLI talks to, rendered for a browser. A sidebar
+lists every tailnet with its live state and peers up/total (disabled ones fold
+into their own group), so any tailnet is one click from any page; hash routes:
 
-- **Overview** (`#/`) — a summary line (tailnets, running,
-  peers up/total and selected, advertised services and selected, exposed)
-  then a table, one row per tailnet: state, DNS-registered dot, peers
-  up/total, peers selected, services, services selected, **exposed**
-  live/selected (amber when some selections didn't make it into the hosts
-  block), allow-all / auto-rule count, suffix, domain, hostname, node IP.
-  Disabled tailnets show dashes instead of zeros. Click a row to drill into that tailnet;
-  **Enable / Disable** starts or stops it directly, preserving login state.
-- **Tailnet detail** (`#/tailnet/<name>`) — a breadcrumb back to the overview,
-  then **Peers**: selected peers first in their own section (never capped),
+- **Overview** (`#/`) — totals (tailnets running, peers up and selected,
+  services and selected, **exposed** live/selected, and **selected offline**
+  when selected peers are down), then one card per enabled tailnet: state,
+  peers up, selected, exposed (amber when some selections didn't make it into
+  the hosts block), selected-but-offline, domain, suffix, node, the selection
+  mode (all hosts / all services / auto rules / locked) and **Enable /
+  Disable**. Disabled tailnets are a compact list below. Click a card to drill
+  in.
+- **Tailnet detail** (`#/tailnet/<name>`) — a header with breadcrumb, state,
+  node facts and **Log in / Restart / Enable-Disable**; health tiles (DNS,
+  peers, services, exposed, selected offline); tabs with selected/total
+  counts. Peers and Services open with two blanket switches: **All hosts**
+  (`allow_all` — every peer, including ones that join later) and **All
+  services** (the `svc:*` auto rule — every advertised service, including
+  later ones). Then **Peers**: selected peers first in their own section (never capped),
   name/FQDN filter, a 200-row render cap on the rest with a "show all"
   toggle, a **hide inactive** toggle (hides offline peers), per-row selection
   checkboxes, a **tags** column whose chips toggle `tag:` auto-select rules in
@@ -294,9 +300,9 @@ Pages use the full browser width. Long peer/service lists use normal page
 scrolling; only tables wider than the window scroll horizontally. Row actions
 stay together, and settings wrap on narrow screens.
 
-The topbar carries a config indicator: green **config applied** when the
-running config matches the file, amber **config changed — Reload** when the
-file was edited after the last apply (click Reload). Tailnet-level changes
+The sidebar footer carries a config indicator: green **config applied** when
+the running config matches the file, amber **config file changed** when the
+file was edited after the last apply (click **Reload config**). Tailnet-level changes
 apply immediately — the per-action note ("config updated; selections
 re-applied") is the confirmation; only globals need a service restart.
 
