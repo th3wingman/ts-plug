@@ -86,14 +86,15 @@ func qualifyHostsAliases(entries []hostsEntry) {
 // writeHostsBlock replaces (or appends) the managed block in path with the
 // given entries, in order. The file's existing content outside the block —
 // including its permissions — is preserved. An empty entry set leaves the
-// markers in place with nothing between them.
-func writeHostsBlock(path string, entries []hostsEntry) error {
+// markers in place with nothing between them. changed is false when the file
+// already held exactly this content and nothing was written.
+func writeHostsBlock(path string, entries []hostsEntry) (changed bool, err error) {
 	content, err := os.ReadFile(path)
 	var lines []string
 	if err == nil {
 		lines = strings.Split(string(content), "\n")
 	} else if !os.IsNotExist(err) {
-		return err
+		return false, err
 	}
 
 	block := make([]string, 0, len(entries)+2)
@@ -143,7 +144,7 @@ func hostsBlockSpan(lines []string) (begin, end int) {
 // writeHostsLines normalizes out to exactly one trailing newline and writes
 // it to path, preserving the existing file's permissions; content/existed
 // describe the file as read, so an unchanged result skips the write.
-func writeHostsLines(path string, out []string, content []byte, existed bool) error {
+func writeHostsLines(path string, out []string, content []byte, existed bool) (changed bool, err error) {
 	// Normalize: exactly one trailing newline, so rewrites are byte-stable.
 	for len(out) > 0 && strings.TrimSpace(out[len(out)-1]) == "" {
 		out = out[:len(out)-1]
@@ -154,7 +155,7 @@ func writeHostsLines(path string, out []string, content []byte, existed bool) er
 	// a rule matched the same set): byte-stable output means a no-op write is
 	// detectable, and skipping it keeps /etc/hosts quiet for watchers.
 	if existed && strings.Join(out, "\n") == string(content) {
-		return nil
+		return false, nil
 	}
 
 	mode := os.FileMode(0644)
@@ -163,7 +164,10 @@ func writeHostsLines(path string, out []string, content []byte, existed bool) er
 			mode = fi.Mode().Perm()
 		}
 	}
-	return os.WriteFile(path, []byte(strings.Join(out, "\n")), mode)
+	if err := os.WriteFile(path, []byte(strings.Join(out, "\n")), mode); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // removeHostsBlock deletes the managed block (markers included) from path,
@@ -198,5 +202,6 @@ func removeHostsBlock(path string) error {
 		cut--
 	}
 	out := append(append([]string{}, lines[:cut]...), lines[end+1:]...)
-	return writeHostsLines(path, out, content, true)
+	_, err = writeHostsLines(path, out, content, true)
+	return err
 }

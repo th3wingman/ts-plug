@@ -21,7 +21,7 @@ func TestWriteHostsBlockReplacesManagedBlock(t *testing.T) {
 		{IP: "198.18.1.5", Alias: "nucbox.skynet", FQDN: "nucbox.tail523555.ts.net", Tailnet: "skynet"},
 		{IP: "198.18.2.7", Alias: "zombie.msinfra", FQDN: "zombie.tail84a2fd.ts.net", Tailnet: "msinfra"},
 	}
-	if err := writeHostsBlock(path, entries); err != nil {
+	if _, err := writeHostsBlock(path, entries); err != nil {
 		t.Fatal(err)
 	}
 
@@ -56,7 +56,7 @@ func TestWriteHostsBlockReplacesManagedBlock(t *testing.T) {
 
 	// Idempotent: rewriting the same entries changes nothing.
 	first := got
-	if err := writeHostsBlock(path, entries); err != nil {
+	if _, err := writeHostsBlock(path, entries); err != nil {
 		t.Fatal(err)
 	}
 	again, _ := os.ReadFile(path)
@@ -67,10 +67,10 @@ func TestWriteHostsBlockReplacesManagedBlock(t *testing.T) {
 
 func TestWriteHostsBlockEmptySelectionKeepsMarkers(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "hosts")
-	if err := writeHostsBlock(path, []hostsEntry{{IP: "198.18.1.5", Alias: "a.skynet", FQDN: "a.tail.ts.net", Tailnet: "skynet"}}); err != nil {
+	if _, err := writeHostsBlock(path, []hostsEntry{{IP: "198.18.1.5", Alias: "a.skynet", FQDN: "a.tail.ts.net", Tailnet: "skynet"}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeHostsBlock(path, nil); err != nil {
+	if _, err := writeHostsBlock(path, nil); err != nil {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(path)
@@ -89,7 +89,7 @@ func TestWriteHostsBlockAppendsWhenNoMarkers(t *testing.T) {
 	if err := os.WriteFile(path, []byte(original), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeHostsBlock(path, []hostsEntry{{IP: "198.18.1.5", Alias: "a.skynet", FQDN: "a.tail.ts.net", Tailnet: "skynet"}}); err != nil {
+	if _, err := writeHostsBlock(path, []hostsEntry{{IP: "198.18.1.5", Alias: "a.skynet", FQDN: "a.tail.ts.net", Tailnet: "skynet"}}); err != nil {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(path)
@@ -175,7 +175,7 @@ func TestRemoveHostsBlockRoundTrip(t *testing.T) {
 			if err := os.WriteFile(path, []byte(tc.original), 0600); err != nil {
 				t.Fatal(err)
 			}
-			if err := writeHostsBlock(path, entries); err != nil {
+			if _, err := writeHostsBlock(path, entries); err != nil {
 				t.Fatal(err)
 			}
 			if err := removeHostsBlock(path); err != nil {
@@ -228,5 +228,22 @@ func TestRemoveHostsBlockMiddlePreservesSurroundings(t *testing.T) {
 	want := "127.0.0.1\tlocalhost\n\n10.0.0.1\tnas\n"
 	if b, _ := os.ReadFile(path); string(b) != want {
 		t.Errorf("got %q, want %q", b, want)
+	}
+}
+
+// A re-apply with nothing changed must report unchanged, so the daemon logs
+// "hosts block updated" only for real rewrites.
+func TestWriteHostsBlockReportsChanged(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hosts")
+	entries := []hostsEntry{{IP: "198.18.1.5", Alias: "a.skynet", FQDN: "a.tail.ts.net", Tailnet: "skynet"}}
+	if changed, err := writeHostsBlock(path, entries); err != nil || !changed {
+		t.Fatalf("first write: changed=%v err=%v, want true, nil", changed, err)
+	}
+	if changed, err := writeHostsBlock(path, entries); err != nil || changed {
+		t.Fatalf("identical write: changed=%v err=%v, want false, nil", changed, err)
+	}
+	entries = append(entries, hostsEntry{IP: "198.18.1.6", Alias: "b.skynet", FQDN: "b.tail.ts.net", Tailnet: "skynet"})
+	if changed, err := writeHostsBlock(path, entries); err != nil || !changed {
+		t.Fatalf("new entry: changed=%v err=%v, want true, nil", changed, err)
 	}
 }

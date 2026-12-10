@@ -10,24 +10,35 @@ import (
 	"time"
 
 	"tailscale.com/ipn/ipnstate"
+	"tailscale.com/types/key"
 )
 
 // The datapath probe must target only peers control reports online (an offline
-// peer must not read as our datapath being dead), cap the tries at two, and
-// pick the same pair each tick (lowest IPs first).
+// peer must not read as our datapath being dead), cap the tries at
+// probeTries, and sample at random so no fixed pair can fail every tick.
 func TestProbeTargets(t *testing.T) {
-	got := probeTargets([]*ipnstate.PeerStatus{
-		{Online: true, TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.9")}},
-		{Online: false, TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.1")}}, // offline: excluded even though lowest
-		{Online: true, TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.3")}},
-		{Online: true, TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.5")}},
+	peers := []*ipnstate.PeerStatus{
+		{Online: false, TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.1")}}, // offline: never a target
 		nil,
-	})
-	if len(got) != 2 {
-		t.Fatalf("got %d targets (%v), want 2", len(got), got)
 	}
-	if got[0] != netip.MustParseAddr("100.64.0.3") || got[1] != netip.MustParseAddr("100.64.0.5") {
-		t.Errorf("targets = %v, want the two lowest online IPs 100.64.0.3, 100.64.0.5", got)
+	for i := 2; i < 12; i++ {
+		peers = append(peers, &ipnstate.PeerStatus{Online: true, TailscaleIPs: []netip.Addr{netip.AddrFrom4([4]byte{100, 64, 0, byte(i)})}})
+	}
+	seen := map[netip.Addr]bool{}
+	for range 50 {
+		got := probeTargets(peers)
+		if len(got) != probeTries {
+			t.Fatalf("got %d targets (%v), want %d", len(got), got, probeTries)
+		}
+		for _, ip := range got {
+			if ip == netip.MustParseAddr("100.64.0.1") {
+				t.Fatalf("offline peer picked: %v", got)
+			}
+			seen[ip] = true
+		}
+	}
+	if len(seen) <= probeTries {
+		t.Errorf("50 draws only ever picked %v — targets are not sampled at random", seen)
 	}
 	if again := probeTargets(nil); again != nil {
 		t.Errorf("nil peers: got %v, want nil", again)
@@ -226,5 +237,46 @@ func TestRestartTailnetEndpoint(t *testing.T) {
 	rec = doReq(t, d, "POST", "/tailnet/dev/restart", "{}")
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("restart of parked tailnet = %d %s, want 409", rec.Code, rec.Body.String())
+	}
+}
+
+// Selected peers control reports offline are listed (sorted); services and
+// online peers are not.
+func TestOfflineSelected(t *testing.T) {
+	st := &ipnstate.Status{Peer: map[key.NodePublic]*ipnstate.PeerStatus{
+		key.NewNode().Public(): {ID: "n-up", Online: true},
+		key.NewNode().Public(): {ID: "n-down1", Online: false},
+		key.NewNode().Public(): {ID: "n-down2", Online: false},
+	}}
+	got := offlineSelected([]selectedResource{
+		{Short: "web", Target: "n-up"},
+		{Short: "zeta", Target: "n-down2"},
+		{Short: "alpha", Target: "n-down1"},
+		{Short: "svc:db"}, // service: no node to be offline
+	}, st)
+	if strings.Join(got, ",") != "alpha,zeta" {
+		t.Errorf("offlineSelected = %v, want [alpha zeta]", got)
+	}
+	if offlineSelected(nil, nil) != nil {
+		t.Error("nil status must yield nil")
+	}
+}
+
+// The offline reason is recorded once per change and cleared on recovery, so
+// a long outage logs one line, not one per 30s tick.
+func TestNoteHealthTransition(t *testing.T) {
+	h := &tailnetHealth{}
+	t0 := time.Now()
+	noteHealthTransition("x", h, false, "control reports this node offline", t0)
+	if h.offlineReason == "" || !h.offlineSince.Equal(t0) {
+		t.Fatalf("after first failure: %+v", h)
+	}
+	noteHealthTransition("x", h, false, "datapath probe failed", t0.Add(30*time.Second))
+	if !h.offlineSince.Equal(t0) {
+		t.Errorf("offlineSince moved on a reason change: %v", h.offlineSince)
+	}
+	noteHealthTransition("x", h, true, "", t0.Add(60*time.Second))
+	if h.offlineReason != "" {
+		t.Errorf("reason not cleared on recovery: %q", h.offlineReason)
 	}
 }

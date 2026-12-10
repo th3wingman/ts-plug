@@ -48,7 +48,8 @@ type Tailnet struct {
 	applied  int  // selected resources currently in the hosts block
 	fwdDead  bool // forwarder datapath exited unexpectedly (watchdog restarts)
 
-	skipped string // last logged selection-skip set; guarded by Daemon.mu (applySelections)
+	skipped    string // last logged selection-skip set; guarded by Daemon.mu (applySelections)
+	offlineSel string // last logged offline-selected set; guarded by Daemon.mu (applySelections)
 }
 
 // ambientAuthEnvs are process-wide credentials tsnet would silently use for
@@ -318,6 +319,18 @@ func (t *Tailnet) newSkips(errs []string, peers int) bool {
 		return false
 	}
 	t.skipped = skipped
+	return true
+}
+
+// newOfflineSel reports whether the set of offline selected peers changed
+// since the last call, so the warning is logged once per change instead of on
+// every netmap push. Caller holds Daemon.mu.
+func (t *Tailnet) newOfflineSel(down []string) bool {
+	key := strings.Join(down, ",")
+	if key == t.offlineSel {
+		return false
+	}
+	t.offlineSel = key
 	return true
 }
 
