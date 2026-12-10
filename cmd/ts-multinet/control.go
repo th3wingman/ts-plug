@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/netip"
@@ -44,6 +45,7 @@ const (
 	healthTick         = 30 * time.Second
 	unhealthyAfter     = 90 * time.Second
 	restartCooldown    = 5 * time.Minute
+	probeTries         = 3                // random online peers pinged per datapath probe
 	healthProbeTimeout = 3 * time.Second  // TSMP pong; longer than the TCP probeTimeout — DERP-relayed pongs take seconds
 	forceProbeWait     = 10 * time.Second // forced pass: cold disco after a resume takes seconds to answer a pong
 
@@ -56,9 +58,11 @@ const (
 // whether it ever was (a node that never connected must not be restarted), and
 // when it was last restarted (cooldown). Owned by healthWatch alone.
 type tailnetHealth struct {
-	lastOnline  time.Time
-	everOnline  bool
-	lastRestart time.Time
+	lastOnline    time.Time
+	everOnline    bool
+	lastRestart   time.Time
+	offlineReason string    // last logged reason the tailnet read offline; "" while online
+	offlineSince  time.Time // first failed probe of the current outage
 }
 
 // needsRestart decides whether a tailnet's health warrants an in-place restart.
@@ -467,6 +471,10 @@ func (d *Daemon) applySelections() {
 				slog.Error("selection skipped", "name", tn.conf.Name, "resource", e)
 			}
 		}
+		if down := offlineSelected(resolved, st); tn.newOfflineSel(down) && len(down) > 0 {
+			slog.Warn("selected peers are offline — their names resolve but connections will time out",
+				"name", tn.conf.Name, "count", len(down), "peers", strings.Join(down, ","))
+		}
 		if changed {
 			if err := savePins(tn.stateDir, pins); err != nil {
 				slog.Error("selection pins unwritable", "name", tn.conf.Name, "err", err)
@@ -503,11 +511,34 @@ func (d *Daemon) applySelections() {
 	// the same name (or domain_hosts forces it) — one deterministic spelling
 	// per resource, like the rest of /etc/hosts.
 	qualifyHostsAliases(entries)
-	if err := writeHostsBlock(d.hostsFile, entries); err != nil {
+	// Every netmap push lands here; only a real rewrite is worth a log line.
+	if changed, err := writeHostsBlock(d.hostsFile, entries); err != nil {
 		slog.Error("hosts block rewrite failed", "path", d.hostsFile, "err", err)
-	} else {
+	} else if changed {
 		slog.Info("hosts block updated", "path", d.hostsFile, "entries", len(entries))
 	}
+}
+
+// offlineSelected returns the short names of selected peers that control
+// reports offline (sorted). Services have no single host to be offline, so
+// only peer selections (those with a node ID) count. A selection rule like
+// host:*-compute-* happily matches dead nodes; this is how that shows up.
+func offlineSelected(resolved []selectedResource, st *ipnstate.Status) []string {
+	if st == nil {
+		return nil
+	}
+	online := make(map[string]bool, len(st.Peer))
+	for _, p := range st.Peer {
+		online[string(p.ID)] = p.Online
+	}
+	var down []string
+	for _, r := range resolved {
+		if r.Target != "" && !online[r.Target] {
+			down = append(down, r.Short)
+		}
+	}
+	sort.Strings(down)
+	return down
 }
 
 // confFor returns the current on-disk config for a tailnet, falling back to
@@ -1012,13 +1043,14 @@ func (d *Daemon) checkHealth(ctx context.Context, force bool) {
 		if tn.lc == nil {
 			continue // test stub
 		}
-		online := d.tailnetOnline(ctx, tn, probeWait)
+		online, reason := d.tailnetOnline(ctx, tn, probeWait)
 		now := time.Now()
 		h := d.health[tn.conf.Name]
 		if h == nil {
 			h = &tailnetHealth{}
 			d.health[tn.conf.Name] = h
 		}
+		noteHealthTransition(tn.conf.Name, h, online, reason, now)
 		if online {
 			h.lastOnline = now
 			h.everOnline = true
@@ -1043,29 +1075,71 @@ func (d *Daemon) checkHealth(ctx context.Context, force bool) {
 // the forwarder actually uses. An open map poll with dead peer paths is
 // exactly the stuck state this watchdog exists to catch, so either half
 // failing reads as offline.
-func (d *Daemon) tailnetOnline(ctx context.Context, tn *Tailnet, probeWait time.Duration) bool {
+// The reason names which half failed (and carries tsnet's own health
+// warnings) so a later watchdog restart is explainable from the log.
+func (d *Daemon) tailnetOnline(ctx context.Context, tn *Tailnet, probeWait time.Duration) (online bool, reason string) {
 	st, err := tn.lc.Status(ctx)
-	if err != nil || st.BackendState != "Running" || st.Self == nil {
-		return false
+	switch {
+	case err != nil:
+		return false, "status unavailable: " + err.Error()
+	case st.BackendState != "Running":
+		return false, withHealth("backend state "+st.BackendState, st.Health)
+	case st.Self == nil:
+		return false, withHealth("no self node in status", st.Health)
+	case !st.Self.Online:
+		return false, withHealth("control reports this node offline", st.Health)
 	}
-	return st.Self.Online && d.datapathOK(ctx, tn, st, probeWait)
+	if ok, tried := d.datapathOK(ctx, tn, st, probeWait); !ok {
+		return false, withHealth(fmt.Sprintf("datapath probe failed — %d online peer(s) did not answer a ping", tried), st.Health)
+	}
+	return true, ""
+}
+
+// withHealth appends tsnet's health warnings (DERP, control reachability,
+// clock skew …) to an offline reason — the closest thing to a root cause the
+// node itself reports.
+func withHealth(reason string, health []string) string {
+	if len(health) == 0 {
+		return reason
+	}
+	return reason + "; health: " + strings.Join(health, " | ")
+}
+
+// noteHealthTransition logs a tailnet going offline (and why) and coming back,
+// once per change rather than on every 30s tick. Caller is checkHealth.
+func noteHealthTransition(name string, h *tailnetHealth, online bool, reason string, now time.Time) {
+	if online {
+		if h.offlineReason != "" {
+			slog.Info("tailnet healthy again", "name", name, "offline_for", now.Sub(h.offlineSince).Round(time.Second).String())
+		}
+		h.offlineReason = ""
+		return
+	}
+	if h.offlineReason == "" {
+		h.offlineSince = now
+	}
+	if reason != h.offlineReason {
+		slog.Warn("tailnet reads offline", "name", name, "reason", reason)
+	}
+	h.offlineReason = reason
 }
 
 // datapathOK probes peer traffic with the same TSMP ping `check` uses.
 // Only peers control reports online are fair targets — an offline peer must
-// never read as our datapath being dead. Two tries weed out one peer with
-// broken disco; no probeable peer is vacuously true (nothing to prove it
-// wrong, so health falls back to the control-plane signal). probeWait bounds
-// each ping (3s on the regular tick; 10s on the after-resume pass, when disco
-// is cold and pongs relay through DERP).
-func (d *Daemon) datapathOK(ctx context.Context, tn *Tailnet, st *ipnstate.Status, probeWait time.Duration) bool {
+// never read as our datapath being dead. A few random tries weed out peers
+// with broken disco (a fixed pair would let two bad peers fail every tick);
+// no probeable peer is vacuously true (nothing to prove it wrong, so health
+// falls back to the control-plane signal). probeWait bounds each ping (3s on
+// the regular tick; 10s on the after-resume pass, when disco is cold and
+// pongs relay through DERP). tried is how many peers were pinged.
+func (d *Daemon) datapathOK(ctx context.Context, tn *Tailnet, st *ipnstate.Status, probeWait time.Duration) (ok bool, tried int) {
 	peers := make([]*ipnstate.PeerStatus, 0, len(st.Peer))
 	for _, p := range st.Peer {
 		peers = append(peers, p)
 	}
 	targets := probeTargets(peers)
 	if len(targets) == 0 {
-		return true
+		return true, 0
 	}
 	ping := newPinger(tn.lc)
 	for _, ip := range targets {
@@ -1073,11 +1147,10 @@ func (d *Daemon) datapathOK(ctx context.Context, tn *Tailnet, st *ipnstate.Statu
 		_, ok := ping(pctx, ip)
 		cancel()
 		if ok {
-			return true
+			return true, len(targets)
 		}
 	}
-	slog.Warn("datapath probe failed — tailnet reads online but peers are unreachable", "name", tn.conf.Name, "tried", len(targets))
-	return false
+	return false, len(targets)
 }
 
 // watchNetworkEvents detects the two host events the 30s health tick is too
@@ -1190,9 +1263,10 @@ func hasDefaultRoute() bool {
 	return defaultRoutes() != ""
 }
 
-// probeTargets picks up to two online peers as TSMP targets, lowest IP first
-// so the two-try hedge probes the same pair each tick (the caller's slice
-// comes from a map, so sorting is what makes the choice stable).
+// probeTargets picks up to probeTries online peers at random as TSMP targets.
+// Random, not fixed: on a large tailnet a fixed pair (say the lowest IPs) can
+// both be peers that never answer, failing every tick while the datapath is
+// fine — a fresh sample each tick cannot get stuck on them.
 func probeTargets(peers []*ipnstate.PeerStatus) []netip.Addr {
 	var ips []netip.Addr
 	for _, p := range peers {
@@ -1201,9 +1275,9 @@ func probeTargets(peers []*ipnstate.PeerStatus) []netip.Addr {
 		}
 		ips = append(ips, p.TailscaleIPs[0])
 	}
-	slices.SortFunc(ips, func(a, b netip.Addr) int { return a.Compare(b) })
-	if len(ips) > 2 {
-		ips = ips[:2]
+	rand.Shuffle(len(ips), func(i, j int) { ips[i], ips[j] = ips[j], ips[i] })
+	if len(ips) > probeTries {
+		ips = ips[:probeTries]
 	}
 	return ips
 }

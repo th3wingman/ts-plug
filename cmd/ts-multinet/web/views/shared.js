@@ -156,18 +156,18 @@ function paintApplied() {
   const a = state.applied;
   if (!a) {
     el.textContent = "";
-    el.className = "topbar__applied";
+    el.className = "applied";
     el.title = "";
     return;
   }
   if (a.dirty) {
-    el.textContent = "config changed — Reload";
-    el.className = "topbar__applied is-dirty";
+    el.textContent = "config file changed";
+    el.className = "applied is-dirty";
     el.title =
       "the config file was edited after the last apply — click Reload to apply it";
   } else {
     el.textContent = "config applied";
-    el.className = "topbar__applied is-ok";
+    el.className = "applied is-ok";
     el.title = a.applied_at
       ? `config file applied at ${a.applied_at}`
       : "config file applied";
@@ -791,5 +791,134 @@ export function infoRow(label, value) {
     { class: "field" },
     h("span", { class: "field__label" }, label),
     h("span", { class: "field__value" }, value || "—"),
+  );
+}
+
+// pageHead is the one header every page uses: a breadcrumb trail, the title
+// with an optional badge, a meta line of plain facts, and right-aligned
+// actions. Crumbs are [label, href] pairs; the last one is the current page.
+export function pageHead({ crumbs = [], title, badge, meta = [], actions = [] }) {
+  const trail = crumbs.length
+    ? h(
+        "nav",
+        { class: "crumbs", "aria-label": "Breadcrumb" },
+        ...crumbs.flatMap(([label, href], i) => [
+          i ? h("span", { class: "crumbs__sep", "aria-hidden": "true" }, "›") : null,
+          href ? h("a", { href }, label) : h("span", { "aria-current": "page" }, label),
+        ]),
+      )
+    : null;
+  const facts = meta.filter(Boolean);
+  return h(
+    "header",
+    { class: "page-head" },
+    trail,
+    h(
+      "div",
+      { class: "page-head__row" },
+      h("h1", { class: "page-head__title" }, title, badge || null),
+      h("div", { class: "page-head__actions" }, ...actions, fontSizer()),
+    ),
+    facts.length
+      ? h(
+          "div",
+          { class: "page-head__meta" },
+          ...facts.map(([k, v]) =>
+            h("span", { class: "meta" }, h("span", { class: "meta__k" }, k), h("span", { class: "meta__v" }, v || "—")),
+          ),
+        )
+      : null,
+  );
+}
+
+// statCard is one tile of a stats grid: a small label, a big value, and an
+// optional sub line. tone colours the value (ok / warn / err / idle).
+export function statCard(label, value, sub, tone, title) {
+  return h(
+    "div",
+    { class: "stat" + (tone ? " stat--" + tone : ""), ...(title ? { title } : {}) },
+    h("div", { class: "stat__label" }, label),
+    h("div", { class: "stat__value" }, value),
+    sub ? h("div", { class: "stat__sub" }, sub) : null,
+  );
+}
+
+// blanket rules: "all hosts" is allow_all (every non-Mullvad peer, new ones
+// included); "all services" is the svc:* auto rule (every advertised service,
+// new ones included). Both are live — unlike "select all N", which snapshots
+// today's list into explicit selections.
+export const ALL_SERVICES_RULE = "svc:*";
+
+export function blanketBar(name) {
+  const tc = confFor(name);
+  const allHosts = tc.allow_all === true;
+  const allSvcs = (tc.auto_select || []).includes(ALL_SERVICES_RULE);
+  const toggle = (on, label, desc, onchange) =>
+    h(
+      "label",
+      { class: "blanket__item" + (on ? " is-on" : "") },
+      h("input", { type: "checkbox", role: "switch", class: "toggle", ...(on ? { checked: true } : {}), onchange }),
+      h("span", { class: "blanket__text" },
+        h("span", { class: "blanket__label" }, label),
+        h("span", { class: "blanket__desc" }, desc)),
+    );
+  return h(
+    "section",
+    { class: "blanket", "aria-label": "Blanket selection" },
+    toggle(allHosts, "All hosts", "every peer on this tailnet, including ones that join later",
+      (e) => setAllowAll(name, e.target.checked)),
+    toggle(allSvcs, "All services", "every advertised service, including ones advertised later",
+      (e) => (e.target.checked ? addAutoRule(name, ALL_SERVICES_RULE) : removeAutoRule(name, ALL_SERVICES_RULE))),
+  );
+}
+
+// --- text size ------------------------------------------------------------------
+
+// Text size is a per-browser view preference (localStorage, like table
+// columns). M is the designed size; S is 20% smaller, L 25% larger. The whole
+// UI scales via CSS zoom on <body> (--ui-scale), so spacing grows with text.
+const UI_SCALES = { s: 0.8, m: 1, l: 1.25 };
+const UI_SCALE_KEY = "tsm.textSize";
+
+const savedScale = () => {
+  try {
+    const v = localStorage.getItem(UI_SCALE_KEY);
+    return v in UI_SCALES ? v : "m";
+  } catch {
+    return "m";
+  }
+};
+
+export function applyTextSize(size = savedScale()) {
+  document.documentElement.style.setProperty("--ui-scale", String(UI_SCALES[size]));
+}
+
+function setTextSize(size) {
+  try {
+    localStorage.setItem(UI_SCALE_KEY, size);
+  } catch {
+    /* private mode: applies for this page only */
+  }
+  applyTextSize(size);
+  for (const b of document.querySelectorAll(".sizer__btn")) {
+    b.setAttribute("aria-pressed", String(b.dataset.size === size));
+  }
+}
+
+export function fontSizer() {
+  const current = savedScale();
+  return h(
+    "div",
+    { class: "sizer", role: "group", "aria-label": "Text size" },
+    ...[["s", "S", "small text"], ["m", "M", "medium text"], ["l", "L", "large text"]].map(([size, label, title]) =>
+      h("button", {
+        class: "sizer__btn",
+        type: "button",
+        title,
+        "data-size": size,
+        "aria-pressed": String(size === current),
+        onclick: () => setTextSize(size),
+      }, label),
+    ),
   );
 }

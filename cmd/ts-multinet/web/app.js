@@ -4,6 +4,7 @@
 
 import {
   $,
+  applyTextSize,
   refresh,
   reloadDaemon,
   setRerender,
@@ -12,6 +13,7 @@ import {
 import { renderOverview } from "./views/overview.js";
 import { renderTailnet } from "./views/tailnet.js";
 import { renderConfig } from "./views/config.js";
+import { renderNav } from "./views/nav.js";
 
 const app = $("#app");
 
@@ -40,6 +42,7 @@ function parseRoute() {
 // to know whether its data is on screen yet.
 function renderCurrent() {
   const r = parseRoute();
+  renderNav(r); // sidebar has no inputs — always safe to repaint
   document.title =
     r.view === "tailnet" ? `${r.name} — ts-multinet` : "ts-multinet";
   if (r.view === "config") {
@@ -66,10 +69,14 @@ function rerenderView() {
   return true;
 }
 
+applyTextSize(); // before first paint, so the saved size never flickers
 setRerender(rerenderView);
 
 $("#reload-btn").addEventListener("click", reloadDaemon);
-window.addEventListener("hashchange", renderCurrent);
+window.addEventListener("hashchange", () => {
+  renderCurrent();
+  window.scrollTo(0, 0); // a new page starts at the top
+});
 
 // Enter in a field saves it (the old cards behaved this way) — pick the
 // sibling save button of the same field, if it has one.

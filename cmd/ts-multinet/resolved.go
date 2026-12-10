@@ -77,6 +77,7 @@ func (s *resolvedSync) register(dev, suffix, domain string) {
 		s.mu.Unlock()
 		return
 	}
+	refresh := s.registered[dev] == key // same config, periodic re-assert
 	s.mu.Unlock()
 
 	// Domain first, DNS server second: between the two calls the link must
@@ -96,6 +97,11 @@ func (s *resolvedSync) register(dev, suffix, domain string) {
 	s.registered[dev] = key
 	s.lastApplied[dev] = time.Now()
 	s.mu.Unlock()
+	if refresh {
+		// every resolvedRefresh per link — Info would bury the log
+		slog.Debug("re-asserted systemd-resolved link config", "dev", dev)
+		return
+	}
 	slog.Info("registered with systemd-resolved", "dev", dev, "suffix", suffix, "domain", domain)
 }
 
