@@ -51,13 +51,14 @@ type forwarder struct {
 	dial    dialFunc
 	resolve resolveFunc
 	ping    pingFunc
+	m       *tailnetMetrics // counters by tailnet name: a restarted forwarder keeps adding to the same set
 
 	stack *stack.Stack
 	ep    *channel.Endpoint
 }
 
 func newForwarder(name string, tun *os.File, mtu uint32, reg *registry, dial dialFunc, resolve resolveFunc, ping pingFunc) *forwarder {
-	return &forwarder{name: name, tun: tun, mtu: mtu, reg: reg, dial: dial, resolve: resolve, ping: ping}
+	return &forwarder{name: name, tun: tun, mtu: mtu, reg: reg, dial: dial, resolve: resolve, ping: ping, m: reg.metricsFor(name)}
 }
 
 func (f *forwarder) run(ctx context.Context) error {
@@ -124,6 +125,7 @@ func (f *forwarder) tunToStack(ctx context.Context) error {
 		if n == 0 {
 			continue
 		}
+		f.m.pktsOut.Add(1)
 		var proto tcpip.NetworkProtocolNumber
 		switch buf[0] >> 4 {
 		case 4:
@@ -162,6 +164,7 @@ func (f *forwarder) stackToTun(ctx context.Context) error {
 			}
 			return err
 		}
+		f.m.pktsIn.Add(1)
 	}
 }
 
@@ -178,12 +181,14 @@ func (f *forwarder) handle(req *tcp.ForwarderRequest) {
 	host, ok := f.reg.lookup(dstIP)
 	if !ok {
 		slog.Warn("no name for synthetic dst", "tailnet", f.name, "ip", dstIP)
+		f.m.tcpFailed.Add(1)
 		req.Complete(true) // RST
 		return
 	}
 
 	remote, target, ok := f.dialTailnet(host, dstPort)
 	if !ok {
+		f.m.tcpFailed.Add(1)
 		req.Complete(true) // RST: the app sees connection refused
 		return
 	}
@@ -193,10 +198,12 @@ func (f *forwarder) handle(req *tcp.ForwarderRequest) {
 	if tcpErr != nil {
 		slog.Error("CreateEndpoint", "tailnet", f.name, "err", tcpErr)
 		remote.Close()
+		f.m.tcpFailed.Add(1)
 		req.Complete(true)
 		return
 	}
 	req.Complete(false)
+	f.m.tcpConns.Add(1)
 
 	slog.Info("proxying", "tailnet", f.name, "host", host, "via", target)
 	go f.splice(gonet.NewTCPConn(&wq, ep), remote)
@@ -230,10 +237,12 @@ func (f *forwarder) dialTailnet(host string, port uint16) (remote net.Conn, targ
 
 // splice copies both ways until either side finishes, then closes both.
 func (f *forwarder) splice(local, remote net.Conn) {
+	f.m.tcpActive.Add(1)
+	defer f.m.tcpActive.Add(-1)
 	defer local.Close()
 	defer remote.Close()
 	done := make(chan struct{}, 2)
-	go func() { io.Copy(remote, local); done <- struct{}{} }()
-	go func() { io.Copy(local, remote); done <- struct{}{} }()
+	go func() { io.Copy(remote, countReader{local, &f.m.tcpOut}); done <- struct{}{} }()
+	go func() { io.Copy(local, countReader{remote, &f.m.tcpIn}); done <- struct{}{} }()
 	<-done
 }

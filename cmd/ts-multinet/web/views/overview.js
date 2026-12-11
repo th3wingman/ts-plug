@@ -12,9 +12,11 @@ import {
   enabledButton,
   pageHead,
   statCard,
+  runtimeStats,
   ALL_SERVICES_RULE,
 } from "./shared.js";
 import { stateTone } from "./nav.js";
+import { runtimeCharts } from "./charts.js";
 
 const peersOf = (name) => state.peers.find((x) => x.name === name)?.peers || [];
 const svcsOf = (name) => state.services.find((x) => x.name === name)?.services || [];
@@ -151,6 +153,9 @@ export function renderOverview(root) {
   if (on.length) {
     root.append(h("div", { class: "cards" }, ...on.map(tailnetCard)));
   }
+
+  // the daemon and every tailnet summed; each poll refills both in place
+  root.append(h("h2", { class: "section" }, "Runtime"), runtimeStats(), runtimeCharts());
 
   if (off.length) {
     root.append(

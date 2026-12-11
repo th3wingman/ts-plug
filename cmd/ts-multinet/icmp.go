@@ -39,6 +39,7 @@ func (f *forwarder) handleICMPv4Echo(pkt []byte) {
 		slog.Debug("icmp: no mapping for dst", "tailnet", f.name, "dst", dst)
 		return
 	}
+	f.m.pings.Add(1)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	ipStr, ok := f.resolve(ctx, host)
@@ -55,8 +56,10 @@ func (f *forwarder) handleICMPv4Echo(pkt []byte) {
 		slog.Debug("icmp: ping unreachable", "tailnet", f.name, "host", host, "ip", ipStr)
 		return // unreachable — drop, so ping reports loss honestly
 	}
+	f.m.pongs.Add(1)
 	slog.Debug("icmp: echo reply", "tailnet", f.name, "host", host, "ip", ipStr, "rtt", rtt)
 	if reply := buildEchoReply(pkt); reply != nil {
+		f.m.pktsIn.Add(1) // written here, not by the stack's pump
 		if _, err := f.tun.Write(reply); err != nil && ctx.Err() == nil {
 			slog.Warn("icmp: tun write", "tailnet", f.name, "err", err)
 		}

@@ -118,6 +118,8 @@ func main() {
 		switch args[0] {
 		case "status":
 			runStatusClient(cli)
+		case "metrics":
+			runMetricsClient(cli)
 		case "peers":
 			filter := ""
 			if len(args) >= 2 {
@@ -321,6 +323,7 @@ func main() {
 	daemon.rt.mtu = mtu
 	daemon.rt.baseDir = base
 	daemon.rt.rs = rs
+	daemon.dnsUpstream = upstream
 	if err := daemon.syncTailnets(cfg); err != nil {
 		slog.Error("tailnet start failed", "err", err)
 		cancel()
@@ -331,6 +334,7 @@ func main() {
 	go daemon.serveControl(ctx, *flagSock)
 	go serveUI(ctx, daemon, orDefault(cfg.UIListen, "127.0.0.1:8123"))
 	go daemon.healthWatch(ctx) // self-heal a tailnet left dark by a network outage
+	go reg.recordHistory(ctx)  // the last hour of traffic, for the UI graphs
 
 	// SIGHUP reloads the config file and syncs tailnets to it.
 	hup := make(chan os.Signal, 1)
@@ -376,6 +380,7 @@ func usage() {
 usage:
   ts-multinet [flags]                 run the daemon (TUNs + DNS + forwarders + control socket)
   ts-multinet [flags] status          show tailnets, states, assigned IPs, selections
+  ts-multinet [flags] metrics         runtime info and traffic counters: the daemon, then each running tailnet
   ts-multinet [flags] peers [filter]  list peers and probe their services
   ts-multinet [flags] services [tailnet]  list advertised VIP services (never probed)
   ts-multinet [flags] check <host[:port]>  diagnose one target end-to-end
